@@ -1,4 +1,4 @@
-// Checks the shared page script (Android assets/player/frames.js, also used here) in Chromium
+// Checks the desktop page script in Chromium
 // against stand-ins for typical player pages: a player that waits for a click, a manifest behind
 // a redirect with no extension, a fetch loader, a late player behind a bot check, nested iframes;
 // the season and episode a player shows in its pickers, buttons, title or address.
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const FRAMES = fs.readFileSync(path.join(root, "..", "app", "src", "main", "assets", "player", "frames.js"), "utf8");
+const FRAMES = fs.readFileSync(path.join(root, "assets", "frames.js"), "utf8");
 const M3U8 = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720\nv720/index.m3u8\n';
 
 const pages = {

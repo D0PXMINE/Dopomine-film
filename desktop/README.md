@@ -69,13 +69,12 @@ npm run build        # dist/
 npm test             # unit-тесты (node --test)
 xvfb-run -a node test/e2e.mjs [--online] [--site]   # проверка окна через Playwright, с реальными плеерами
 xvfb-run -a node test/catch.mjs   # перехват потока на локальных копиях страниц плееров (нужен ffmpeg)
-node test/frames.mjs              # скрипт страниц плееров (общий с Android) в Chromium
+node test/frames.mjs              # скрипт страниц плееров в Chromium
 npm run dist:win     # release/: portable и zip; установщик NSIS собирается на Windows (или в CI)
 npm run dist:linux   # release/: AppImage и deb
 ```
 
-Каталог (`resources/catalog.db`), список блокировки рекламы и скрипты для страницы плеера берутся
-из Android-приложения (`../app/src/main/assets`) при сборке — данные одни на обе версии.
+При сборке снимок каталога копируется из `../app/src/main/assets/catalog/catalog.db` в `resources/catalog.db`.
 
 ## Устройство
 
@@ -92,3 +91,5 @@ npm run dist:linux   # release/: AppImage и deb
 Шрифты Geist / Geist Mono — SIL OFL.
 
 Created by [dopamine](https://t.me/d0paminx)
+
+Скрипты веб-плеера и список блокировки принадлежат Electron и хранятся в `desktop/assets/`. Торрент-просмотр версии 3.0.0 реализован в Android.

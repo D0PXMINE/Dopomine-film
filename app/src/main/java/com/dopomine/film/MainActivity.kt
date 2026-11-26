@@ -1,5 +1,8 @@
 package com.dopomine.film
 
+import androidx.compose.runtime.*
+import com.dopomine.film.torrent.*
+import android.widget.Toast
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -20,6 +23,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 
 class MainActivity : ComponentActivity() {
+    private var pendingMagnet by mutableStateOf<String?>(null)
     private val deepLinks = Channel<Int>(Channel.CONFLATED)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -27,6 +31,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val settings = appContainer.settings
         splash.setKeepOnScreenCondition { settings.state.value == null }
+        pendingMagnet = savedInstanceState?.getString("pendingMagnet")
         if (savedInstanceState == null) handleIntent(intent)
 
         val links = deepLinks.receiveAsFlow()
@@ -44,9 +49,16 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             DopomineTheme(loaded.theme) {
-                AppNavHost(deepLinks = links, animations = loaded.animations)
+                CompositionLocalProvider(LocalSharedMagnet provides pendingMagnet?.let { SharedMagnet(it) { pendingMagnet = null } }) {
+                    AppNavHost(deepLinks = links, animations = loaded.animations)
+                }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("pendingMagnet", pendingMagnet)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -60,6 +72,15 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_VIEW -> intent.dataString
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
             else -> null
+        }
+        val magnet = text?.split(Regex("\\s+"))?.firstOrNull { it.startsWith("magnet:", true) }
+        if (magnet != null) {
+            if (Magnets.valid(magnet)) {
+                pendingMagnet = magnet
+                deepLinks.trySend(0)
+                Toast.makeText(this, "Выберите тайтл для раздачи", Toast.LENGTH_LONG).show()
+            } else Toast.makeText(this, "Некорректная magnet-ссылка", Toast.LENGTH_LONG).show()
+            return
         }
         KpLinks.extractId(text)?.let { deepLinks.trySend(it) }
     }

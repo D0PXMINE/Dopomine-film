@@ -109,7 +109,7 @@ fun AppNavHost(
     val route = backStack?.destination?.route
     val showBar = tabs.any { it.route == route }
 
-    LaunchedEffect(deepLinks) { deepLinks.collect { id -> nav.details(id) } }
+    LaunchedEffect(deepLinks) { deepLinks.collect { id -> if (id == 0) nav.search() else nav.details(id) } }
 
     CompositionLocalProvider(LocalAnimations provides animations) {
         Box(Modifier.fillMaxSize().background(T.bg)) {

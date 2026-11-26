@@ -1,8 +1,6 @@
 package com.dopomine.film.ui.settings
 
 import android.content.Context
-import android.webkit.CookieManager
-import android.webkit.WebStorage
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -37,22 +35,15 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
 
     fun setTheme(mode: ThemeMode) = viewModelScope.launch { c.settings.setTheme(mode) }
     fun setAnimations(v: Boolean) = viewModelScope.launch { c.settings.setAnimations(v) }
-    fun setAdBlock(v: Boolean) = viewModelScope.launch { c.settings.setAdBlock(v) }
     fun setLandscape(v: Boolean) = viewModelScope.launch { c.settings.setLandscapePlayer(v) }
     fun setAutoResume(v: Boolean) = viewModelScope.launch { c.settings.setAutoResume(v) }
     fun setGestures(v: Boolean) = viewModelScope.launch { c.settings.setGestures(v) }
     fun setAutoNext(v: Boolean) = viewModelScope.launch { c.settings.setAutoNext(v) }
     fun setAutoSkip(v: Boolean) = viewModelScope.launch { c.settings.setAutoSkip(v) }
 
-    fun setPlayerHost(host: String) = viewModelScope.launch {
-        c.settings.setPlayerHost(host)
-        _message.value = "Адрес плеера сохранён"
-    }
-
-    fun resetPlayerHost() = viewModelScope.launch {
-        c.settings.resetPlayerHost()
-        _message.value = "Адрес плеера сброшен"
-    }
+    fun setBuffer(v: Int) = viewModelScope.launch { c.settings.setBuffer(v) }
+    fun setUpload(v: Int) = viewModelScope.launch { c.settings.setUpload(v) }
+    fun setExternal(v: Boolean) = viewModelScope.launch { c.settings.setExternal(v) }
 
     fun updateCatalog() {
         if (updating) return
@@ -77,8 +68,6 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
                     loader.diskCache?.clear()
                 }
             }
-            WebStorage.getInstance().deleteAllData()
-            CookieManager.getInstance().removeAllCookies(null)
             _message.value = "Кэш очищен"
         }
     }

@@ -6,10 +6,6 @@ import com.dopomine.film.data.catalog.Genres
 import com.dopomine.film.data.catalog.Kind
 import com.dopomine.film.data.catalog.ShikimoriClient
 import com.dopomine.film.data.catalog.Sort
-import com.dopomine.film.data.settings.SettingsRepository
-import com.dopomine.film.player.resolve.SourceInfo
-import com.dopomine.film.player.resolve.Stream
-import com.dopomine.film.player.resolve.StreamFormat
 import com.dopomine.film.ui.common.KpLinks
 import com.dopomine.film.ui.components.Format
 import org.junit.Assert.assertEquals
@@ -26,11 +22,6 @@ class HelpersTest {
         assertNull(KpLinks.extractId("Матрица 1999"))
     }
 
-    @Test
-    fun normalizesPlayerHost() {
-        assertEquals("https://mirror.example.site", SettingsRepository.normalizeHost("mirror.example.site"))
-        assertEquals("https://mirror.example.site", SettingsRepository.normalizeHost("https://Mirror.Example.site/301"))
-    }
 
     @Test
     fun formatsValues() {
@@ -72,19 +63,5 @@ class HelpersTest {
             ShikimoriClient.clean(raw),
         )
         assertNull("too short to be a description", ShikimoriClient.clean("[i]Нет[/i]"))
-    }
-
-    @Test
-    fun veoVeoIsNotOffered() {
-        assertTrue(SourceInfo.isExcluded("Veoveo"))
-        assertTrue(SourceInfo.isExcluded("VeoVeo 4K"))
-        assertTrue(!SourceInfo.isExcluded("Turbo") && !SourceInfo.isExcluded("Collaps"))
-    }
-
-    @Test
-    fun detectsStreamFormats() {
-        assertEquals(StreamFormat.HLS, Stream.formatOf("https://a/b/index.m3u8?x=1"))
-        assertEquals(StreamFormat.DASH, Stream.formatOf("https://a/b/manifest.mpd"))
-        assertEquals(StreamFormat.PROGRESSIVE, Stream.formatOf("https://a/b/video.mp4"))
     }
 }

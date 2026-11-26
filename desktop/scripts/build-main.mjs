@@ -11,11 +11,11 @@ const watch = process.argv.includes("--watch");
 
 fs.mkdirSync(path.join(out, "assets"), { recursive: true });
 
-// shared with the Android app: the ad list and the scripts that tame the player site
+// Electron keeps its legacy player resources independently.
 const copies = [
-  [path.join(android, "adblock", "hosts.txt"), path.join(out, "assets", "hosts.txt")],
-  [path.join(android, "player", "top.js"), path.join(out, "assets", "top.js")],
-  [path.join(android, "player", "frames.js"), path.join(out, "assets", "frames.js")],
+  [path.join(root, "assets", "hosts.txt"), path.join(out, "assets", "hosts.txt")],
+  [path.join(root, "assets", "top.js"), path.join(out, "assets", "top.js")],
+  [path.join(root, "assets", "frames.js"), path.join(out, "assets", "frames.js")],
   [path.join(root, "build", "icon.png"), path.join(out, "assets", "icon.png")],
   [path.join(root, "node_modules", "sql.js", "dist", "sql-wasm.wasm"), path.join(out, "sql-wasm.wasm")],
   // the offline catalog: the same snapshot the Android app ships

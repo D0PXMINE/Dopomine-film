@@ -20,6 +20,18 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: engine/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Android NDK
+        run: sdkmanager "ndk;27.2.12479018"
+
       - name: Unit tests
         run: ./gradlew --no-daemon :app:testDebugUnitTest
 
@@ -57,3 +69,37 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 7
+
+  prerelease:
+    needs: build
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Dopamine-apk
+          path: candidate
+      - name: Publish Android 3.0.0 with the original signing certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=candidate/app-release.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          [[ "$("$tools/aapt" dump badging "$apk" | awk -F"'" '/^package:/{print $6}')" == "3.0.0" ]] || exit 0
+          cert() { "$tools/apksigner" verify --print-certs "$1" | awk '/Signer #1 certificate SHA-256 digest:/{print $NF}'; }
+          original=$(cert release/Dopamine-2.4.0.apk)
+          if [[ -z "$original" || "$(cert "$apk")" != "$original" ]]; then
+            echo "::warning::Test build only. Publishing an update requires the original signing key."
+            exit 0
+          fi
+          tag=android-3.0.0-preview
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          cp "$apk" Dopamine-3.0.0.apk
+          gh release create "$tag" Dopamine-3.0.0.apk --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Android 3.0.0 · предварительная версия" \
+            --notes "Просмотр по magnet и .torrent с временным буфером. APK подписан ключом версии 2.4.0. При частых перемотках с единственным пиром может потребоваться повторное открытие просмотра."

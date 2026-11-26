@@ -21,11 +21,6 @@ import com.dopomine.film.data.catalog.WikidataClient
 import com.dopomine.film.data.db.AppDatabase
 import com.dopomine.film.data.net.Http
 import com.dopomine.film.data.settings.SettingsRepository
-import com.dopomine.film.player.AdBlocker
-import com.dopomine.film.player.resolve.CollapsResolver
-import com.dopomine.film.player.resolve.PlayerSite
-import com.dopomine.film.player.resolve.AniLibertyResolver
-import com.dopomine.film.player.resolve.AnimevostResolver
 import com.dopomine.film.player.skip.SkipSegmentsProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,8 +49,8 @@ class AppContainer(context: Context, testInterceptor: Interceptor? = null) {
         .callTimeout(0, TimeUnit.SECONDS)
         .build()
 
-    /** Player sources: they must answer quickly or be skipped, so the next source gets its turn. */
-    private val resolverClient: OkHttpClient = httpClient.newBuilder()
+    /** Short timeouts for optional intro metadata. */
+    private val skipClient: OkHttpClient = httpClient.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(20, TimeUnit.SECONDS)
@@ -66,12 +61,7 @@ class AppContainer(context: Context, testInterceptor: Interceptor? = null) {
     val catalogUpdater = CatalogUpdater(catalogDb, mediaClient, settings)
     val database = AppDatabase.create(context)
     val library = LibraryRepository(database)
-    val adBlocker = AdBlocker(context, appScope)
-    val playerSite = PlayerSite(resolverClient)
-    val collaps = CollapsResolver(resolverClient)
-    val aniliberty = AniLibertyResolver(resolverClient)
-    val animevost = AnimevostResolver(resolverClient)
-    val skipSegments = SkipSegmentsProvider(resolverClient)
+    val skipSegments = SkipSegmentsProvider(skipClient)
 }
 
 class DopomineApp : Application(), SingletonImageLoader.Factory {
@@ -80,6 +70,7 @@ class DopomineApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        com.dopomine.film.torrent.TorrentBuffer.startCleanup(this)
         container = AppContainer(this)
         container.catalogUpdater.checkInBackground(container.appScope)
     }

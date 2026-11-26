@@ -9,29 +9,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.dopomine.film.player.resolve.Playable
-import com.dopomine.film.player.resolve.SourceInfo
-
-enum class Mode { RESOLVING, NATIVE, WEB, ERROR }
-
-enum class Sheet { SOURCES, EPISODES, AUDIO, QUALITY, SUBTITLES, SPEED, SKIP, LOG }
-
-/** One way to play the title, as listed in the "Источник" sheet. */
-@Immutable
-data class SourceChoice(
-    val key: String,
-    val title: String,
-    val subtitle: String,
-    val info: SourceInfo?,
-) {
-    companion object {
-        const val COLLAPS = "collaps"
-        const val ANILIBERTY = "aniliberty"
-        const val ANIMEVOST = "animevost"
-        const val SITE = "site"
-        const val SITE_PLAYER = "site_player"
-    }
-}
+enum class Mode { RESOLVING, NATIVE, ERROR }
+enum class Sheet { EPISODES, AUDIO, QUALITY, SUBTITLES, SPEED, SKIP }
 
 @Immutable
 data class GestureHint(val kind: GestureKind, val value: Float)
@@ -43,14 +22,8 @@ class PlayerSession {
     var subtitle by mutableStateOf<String?>(null)
     var mode by mutableStateOf(Mode.RESOLVING)
     var status by mutableStateOf("Ищем видео…")
-    /** Shown over a player page while the app still waits for its stream. */
-    var sniffHint by mutableStateOf<String?>(null)
     var error by mutableStateOf<String?>(null)
-    val log = mutableStateListOf<String>()
-
-    var choices by mutableStateOf<List<SourceChoice>>(emptyList())
-    var currentChoice by mutableStateOf<String?>(null)
-    var playable by mutableStateOf<Playable?>(null)
+    var playable by mutableStateOf<EpisodeList?>(null)
     var season by mutableIntStateOf(0)
     var episode by mutableIntStateOf(0)
 
@@ -61,9 +34,6 @@ class PlayerSession {
     var seekHint by mutableStateOf<String?>(null)
     var inPip by mutableStateOf(false)
     var canPip by mutableStateOf(false)
-    var webFullscreen by mutableStateOf(false)
-    var webOverlay by mutableStateOf(false)
-    var blocked by mutableIntStateOf(0)
     var resize by mutableIntStateOf(0)
 
     // intro skipping
@@ -78,13 +48,5 @@ class PlayerSession {
     /** The viewer's own intro mark for this title, seconds; [markStart] while marking. */
     var introMark by mutableStateOf<Pair<Int, Int>?>(null)
     var markStart by mutableStateOf<Int?>(null)
-    /** Position of the video in the site's own player (web mode). */
-    var webPositionMs by mutableLongStateOf(0L)
-
-    val isSeries: Boolean get() = playable is Playable.Series
-
-    fun log(line: String) {
-        log += line
-        if (log.size > 200) log.removeAt(0)
-    }
+    val isSeries: Boolean get() = playable?.seasons?.isNotEmpty() == true
 }

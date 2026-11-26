@@ -22,15 +22,14 @@ import com.dopomine.film.data.model.Movie
 import com.dopomine.film.player.GestureKind
 import com.dopomine.film.player.Mode
 import com.dopomine.film.player.NativeState
+import com.dopomine.film.player.Episode
+import com.dopomine.film.player.EpisodeList
+import com.dopomine.film.player.Season
+import com.dopomine.film.player.Stream
+import com.dopomine.film.torrent.TorrentFile
 import com.dopomine.film.player.PlayerSession
 import com.dopomine.film.player.Sheet
-import com.dopomine.film.player.SourceChoice
 import com.dopomine.film.player.TrackOption
-import com.dopomine.film.player.resolve.Episode
-import com.dopomine.film.player.resolve.Playable
-import com.dopomine.film.player.resolve.Season
-import com.dopomine.film.player.resolve.Stream
-import com.dopomine.film.player.resolve.StreamFormat
 import com.dopomine.film.player.skip.Segment
 import com.dopomine.film.player.skip.SegmentKind
 import com.dopomine.film.player.ui.PlayerControls
@@ -228,19 +227,13 @@ class ScreenshotTest {
 
     private fun playerSession() = PlayerSession().apply {
         title = "Игра престолов"
-        subtitle = "Collaps · 1 сезон · 3 серия"
+        subtitle = "Раздача · 1 сезон · 3 серия"
         mode = Mode.NATIVE
         controlsVisible = true
         canPip = true
-        choices = listOf(
-            SourceChoice(SourceChoice.COLLAPS, "Collaps", "Прямой поток · озвучки, качество и серии в приложении", null),
-            SourceChoice("src:Alloha", "Alloha", "Поток через сайт · Дублированный · 4K", null),
-            SourceChoice("src:Turbo", "Turbo", "Поток через сайт", null),
-            SourceChoice(SourceChoice.SITE_PLAYER, "Плеер сайта", "Страница сайта без рекламы, без нативных функций", null),
-        )
-        currentChoice = SourceChoice.COLLAPS
-        val stream = Stream("https://x/y.m3u8", StreamFormat.HLS)
-        playable = Playable.Series("Collaps", (1..3).map { s -> Season(s, (1..10).map { e -> Episode(s, e, if (e == 1) "Зима близко" else null, stream) }) })
+        val file = TorrentFile(0, "S01E03.mkv", 100, "http://127.0.0.1/movie.mkv")
+        val stream = Stream(file, emptyList())
+        playable = EpisodeList((1..3).map { s -> Season(s, (1..10).map { e -> Episode(s, e, "Серия $e", stream) }) })
         season = 1
         episode = 3
         resumedAt = 1325
@@ -265,7 +258,8 @@ class ScreenshotTest {
         override fun selectQuality(key: String) = Unit
         override fun selectText(key: String) = Unit
         override fun setSpeed(speed: Float) = Unit
-        override fun chooseSource(key: String) = Unit
+        override fun chooseFile() = Unit
+        override fun openExternal() = Unit
         override fun playEpisode(season: Int, episode: Int) = Unit
         override fun hasNextEpisode() = true
         override fun nextEpisode() = Unit
@@ -274,9 +268,6 @@ class ScreenshotTest {
         override fun cycleResize() = Unit
         override fun rotate() = Unit
         override fun enterPip() = Unit
-        override fun showSiteOverlay() = Unit
-        override fun hideSiteOverlay() = Unit
-        override fun canUseSiteOverlay() = false
         override fun retry() = Unit
         override fun readLevel(kind: GestureKind) = 0.5f
         override fun setLevel(kind: GestureKind, value: Float) = Unit
@@ -322,7 +313,7 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w880dp-h400dp-xxhdpi")
     fun playerResolving() {
-        val session = PlayerSession().apply { title = "Матрица"; status = "Collaps: получаем поток…" }
+        val session = PlayerSession().apply { title = "Матрица"; status = "Ожидаем участников раздачи" }
         compose.setContent {
             DopomineTheme(ThemeMode.DARK) {
                 CompositionLocalProvider(LocalAnimations provides false) { PlayerScreen(session, NativeState(), NoControls, gesturesEnabled = true) }
@@ -331,49 +322,6 @@ class ScreenshotTest {
         compose.mainClock.autoAdvance = false
         compose.mainClock.advanceTimeBy(300)
         compose.onRoot().captureRoboImage("$out/12_player_resolving.png")
-    }
-
-    @OptIn(ExperimentalRoborazziApi::class)
-    @Test
-    @Config(qualifiers = "w880dp-h400dp-xxhdpi")
-    fun playerPageWhileCatching() {
-        val session = PlayerSession().apply {
-            title = "Матрица"
-            subtitle = "Turbo"
-            mode = Mode.WEB
-            controlsVisible = true
-            sniffHint = "Если видео не запускается само, нажмите ▶ в плеере — приложение подхватит поток"
-        }
-        compose.setContent { DopomineTheme(ThemeMode.DARK) { PlayerScreen(session, NativeState(), NoControls, gesturesEnabled = true) } }
-        compose.mainClock.autoAdvance = false
-        compose.mainClock.advanceTimeBy(500)
-        captureScreenRoboImage("$out/17_player_page_catching.png")
-    }
-
-    @OptIn(ExperimentalRoborazziApi::class)
-    @Test
-    @Config(qualifiers = "w880dp-h400dp-xxhdpi")
-    fun playerAnimeSources() {
-        val session = playerSession().apply {
-            title = "Провожающая в последний путь Фрирен"
-            subtitle = "AniLiberty · 1 сезон · 5 серия"
-            choices = listOf(
-                SourceChoice(SourceChoice.ANILIBERTY, "AniLiberty", "Аниме · озвучка AniLibria, до 1080p, все сезоны", null),
-                SourceChoice(SourceChoice.ANIMEVOST, "AnimeVost", "Аниме · озвучка AnimeVost, 720p", null),
-                SourceChoice(SourceChoice.COLLAPS, "Collaps", "Прямой поток до 1080p · озвучки, субтитры и серии в приложении", null),
-                SourceChoice("src:Turbo", "Turbo", "Поток со страницы плеера · Дубляж · 1080p", null),
-                SourceChoice(SourceChoice.SITE_PLAYER, "Плеер сайта", "Страница сайта без рекламы, без нативных функций", null),
-            )
-            currentChoice = SourceChoice.ANILIBERTY
-            sheet = Sheet.SOURCES
-        }
-        val state = nativeState().apply {
-            audio = emptyList()
-            qualities = listOf(TrackOption("v:0", "1080p", null, true), TrackOption("v:1", "720p", null, false), TrackOption("v:2", "480p", null, false))
-        }
-        compose.setContent { DopomineTheme(ThemeMode.DARK) { PlayerScreen(session, state, NoControls, gesturesEnabled = true) } }
-        settle()
-        captureScreenRoboImage("$out/14_player_anime_sources.png")
     }
 
     @OptIn(ExperimentalRoborazziApi::class)

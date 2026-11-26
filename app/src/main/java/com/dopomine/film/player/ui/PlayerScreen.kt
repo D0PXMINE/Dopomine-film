@@ -89,7 +89,6 @@ import com.dopomine.film.player.NativeState
 import com.dopomine.film.player.PlayerSession
 import com.dopomine.film.player.Sheet
 import com.dopomine.film.player.TrackOption
-import com.dopomine.film.player.resolve.Playable
 import com.dopomine.film.player.skip.SegmentKind
 import com.dopomine.film.ui.components.Caps
 import com.dopomine.film.ui.components.Format
@@ -109,7 +108,8 @@ interface PlayerControls {
     fun selectQuality(key: String)
     fun selectText(key: String)
     fun setSpeed(speed: Float)
-    fun chooseSource(key: String)
+    fun openExternal()
+    fun chooseFile()
     fun playEpisode(season: Int, episode: Int)
     fun hasNextEpisode(): Boolean
     fun nextEpisode()
@@ -118,9 +118,6 @@ interface PlayerControls {
     fun cycleResize()
     fun rotate()
     fun enterPip()
-    fun showSiteOverlay()
-    fun hideSiteOverlay()
-    fun canUseSiteOverlay(): Boolean
     fun retry()
     fun readLevel(kind: GestureKind): Float
     fun setLevel(kind: GestureKind, value: Float)
@@ -148,9 +145,7 @@ fun PlayerScreen(session: PlayerSession, state: NativeState, controls: PlayerCon
             Mode.RESOLVING -> ResolvingLayer(session, controls)
             Mode.ERROR -> ErrorLayer(session, controls)
             Mode.NATIVE -> NativeLayer(session, state, controls, gesturesEnabled)
-            Mode.WEB -> WebChrome(session, controls)
         }
-        if (session.webOverlay) SiteOverlayBar(controls)
         session.gesture?.let { LevelHint(it.kind, it.value, Modifier.align(Alignment.Center)) }
     }
     session.sheet?.let { PlayerSheet(it, session, state, controls) }
@@ -171,10 +166,7 @@ private fun ResolvingLayer(session: PlayerSession, controls: PlayerControls) {
             Spacer(Modifier.height(6.dp))
             Text(session.status, style = Type.mono, color = White60, textAlign = TextAlign.Center)
             Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DarkPill("Журнал", Icons.Rounded.Subject) { controls.openSheet(Sheet.LOG) }
-                DarkPill("Плеер сайта", Icons.Rounded.VideoLibrary) { controls.chooseSource("site_player") }
-            }
+
         }
         RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Закрыть", Modifier.align(Alignment.TopStart).padding(12.dp), onClick = controls::close)
     }
@@ -190,8 +182,6 @@ private fun ErrorLayer(session: PlayerSession, controls: PlayerControls) {
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DarkPill("Повторить", primary = true) { controls.retry() }
-                DarkPill("Источник", Icons.Rounded.Tune) { controls.openSheet(Sheet.SOURCES) }
-                DarkPill("Журнал", Icons.Rounded.Subject) { controls.openSheet(Sheet.LOG) }
             }
         }
         RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Закрыть", Modifier.align(Alignment.TopStart).padding(12.dp), onClick = controls::close)
@@ -365,16 +355,15 @@ private fun TopBar(session: PlayerSession, controls: PlayerControls, modifier: M
         RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Закрыть", onClick = controls::close)
         Column(Modifier.weight(1f).padding(start = 6.dp)) {
             Text(session.title, style = Type.subtitle, color = White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(session.status, style = Type.monoSmall, color = White60, maxLines = 2)
             session.subtitle?.let { Text(it, style = Type.monoSmall, color = White60, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         if (session.isSeries) {
             DarkPill("Серии", Icons.Rounded.VideoLibrary, small = true) { controls.openSheet(Sheet.EPISODES) }
             Spacer(Modifier.width(6.dp))
-        } else if (controls.canUseSiteOverlay()) {
-            DarkPill("Серии и озвучка", Icons.Rounded.VideoLibrary, small = true) { controls.showSiteOverlay() }
-            Spacer(Modifier.width(6.dp))
         }
-        DarkPill("Источник", Icons.Rounded.Tune, small = true) { controls.openSheet(Sheet.SOURCES) }
+        DarkPill("Файлы", Icons.Rounded.Tune, small = true, onClick = controls::chooseFile)
+        DarkPill("Открыть во внешнем", small = true, onClick = controls::openExternal)
         if (session.canPip) RoundButton(Icons.Rounded.PictureInPictureAlt, "Картинка в картинке", onClick = controls::enterPip)
         RoundButton(Icons.Rounded.ScreenRotation, "Повернуть", onClick = controls::rotate)
     }
@@ -463,81 +452,6 @@ private fun SeekBar(state: NativeState, controls: PlayerControls, modifier: Modi
 
 private fun formatSpeed(speed: Float) = if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()
 
-// ---- Web mode ---------------------------------------------------------------------------------
-
-@Composable
-private fun WebChrome(session: PlayerSession, controls: PlayerControls) {
-    LaunchedEffect(session.controlsVisible) {
-        if (session.controlsVisible) { delay(4_000); session.controlsVisible = false }
-    }
-    Box(Modifier.fillMaxSize()) {
-        AnimatedVisibility(session.controlsVisible && !session.webFullscreen, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
-            Row(
-                Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent))).padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Закрыть", onClick = controls::close)
-                Column(Modifier.weight(1f).padding(start = 6.dp)) {
-                    Text(session.title, style = Type.subtitle, color = White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val sub = listOfNotNull(session.subtitle, if (session.blocked > 0) "заблокировано рекламы: ${session.blocked}" else null).joinToString(" · ")
-                    Text(sub, style = Type.monoSmall, color = White60, maxLines = 1)
-                }
-                DarkPill("Автопропуск", Icons.Rounded.FastForward, small = true, primary = session.autoSkip) { controls.toggleAutoSkip() }
-                Spacer(Modifier.width(6.dp))
-                DarkPill("Заставка", Icons.Rounded.MoreTime, small = true) { controls.openSheet(Sheet.SKIP) }
-                Spacer(Modifier.width(6.dp))
-                DarkPill("Источник", Icons.Rounded.Tune, small = true) { controls.openSheet(Sheet.SOURCES) }
-                RoundButton(Icons.Rounded.ScreenRotation, "Повернуть", onClick = controls::rotate)
-            }
-        }
-        SkipOverlay(session, controls, Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 72.dp))
-        session.sniffHint?.let { hint ->
-            // at the top: the page's own controls are at the bottom
-            if (!session.webFullscreen) SniffHint(hint, controls, Modifier.align(Alignment.TopCenter).padding(top = 56.dp))
-        }
-        AnimatedVisibility(!session.controlsVisible && !session.webFullscreen, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
-            Box(Modifier.clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)).clickable { session.controlsVisible = true }.padding(horizontal = 18.dp, vertical = 6.dp)) {
-                Icon(Icons.Rounded.KeyboardArrowDown, "Показать меню", tint = Color(0x80FFFFFF), modifier = Modifier.size(22.dp))
-            }
-        }
-    }
-}
-
-/** While a player page is on screen and the app still waits for its stream; folds to a chip after a while. */
-@Composable
-private fun SniffHint(text: String, controls: PlayerControls, modifier: Modifier) {
-    var expanded by remember(text) { mutableStateOf(true) }
-    LaunchedEffect(text) { delay(8_000); expanded = false }
-    Row(
-        modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp)
-            .clip(RoundedCornerShape(16.dp)).background(Color(0xE6121212))
-            .border(1.dp, White20, RoundedCornerShape(16.dp))
-            .clickable { expanded = !expanded }
-            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CircularProgressIndicator(Modifier.size(16.dp), color = White60, strokeWidth = 2.dp)
-        Spacer(Modifier.width(10.dp))
-        Text(if (expanded) text else "Ждём поток…", style = Type.monoSmall, color = White, modifier = Modifier.weight(1f, fill = false))
-        Spacer(Modifier.width(8.dp))
-        DarkPill("Источник", Icons.Rounded.Tune, small = true) { controls.openSheet(Sheet.SOURCES) }
-    }
-}
-
-@Composable
-private fun SiteOverlayBar(controls: PlayerControls) {
-    Row(
-        Modifier.fillMaxWidth().background(Color(0xE6000000)).padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "Выберите серию или озвучку в плеере ниже — видео продолжится в приложении",
-            style = Type.monoSmall, color = White60, modifier = Modifier.weight(1f),
-        )
-        DarkPill("Готово", primary = true, small = true) { controls.hideSiteOverlay() }
-    }
-}
-
 // ---- Hints ------------------------------------------------------------------------------------
 
 @Composable
@@ -576,14 +490,6 @@ private fun PlayerSheet(sheet: Sheet, session: PlayerSession, state: NativeState
     ) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
             when (sheet) {
-                Sheet.SOURCES -> {
-                    SheetTitle("Источник", "Откуда брать видео. AniLiberty, AnimeVost и Collaps играют прямо в приложении; остальные — поток, пойманный со страницы плеера.")
-                    LazyColumn(Modifier.heightIn(max = 520.dp)) {
-                        items(session.choices) { c ->
-                            OptionRow(c.title, c.subtitle, c.key == session.currentChoice) { controls.chooseSource(c.key) }
-                        }
-                    }
-                }
                 Sheet.EPISODES -> EpisodesSheet(session, controls)
                 Sheet.AUDIO -> TrackSheet("Озвучка", state.audio, controls::selectAudio)
                 Sheet.QUALITY -> TrackSheet("Качество", state.qualities, controls::selectQuality)
@@ -594,15 +500,7 @@ private fun PlayerSheet(sheet: Sheet, session: PlayerSession, state: NativeState
                         OptionRow("${formatSpeed(s)}×", if (s == 1f) "Обычная" else null, state.speed == s) { controls.setSpeed(s) }
                     }
                 }
-                Sheet.SKIP -> SkipSheet(session, if (session.mode == Mode.WEB) session.webPositionMs else state.positionMs, controls)
-                Sheet.LOG -> {
-                    SheetTitle("Журнал", "Что делал плеер, пока искал видео. Пригодится, если что-то не работает.")
-                    val list = rememberLazyListState()
-                    LaunchedEffect(session.log.size) { if (session.log.isNotEmpty()) list.scrollToItem(session.log.lastIndex) }
-                    LazyColumn(Modifier.heightIn(max = 420.dp).padding(horizontal = 20.dp), state = list) {
-                        items(session.log) { line -> Text(line, style = Type.monoSmall, color = T.text2, modifier = Modifier.padding(vertical = 3.dp)) }
-                    }
-                }
+                Sheet.SKIP -> SkipSheet(session, state.positionMs, controls)
             }
         }
     }
@@ -630,7 +528,7 @@ private fun SkipSheet(session: PlayerSession, positionMs: Long, controls: Player
     val position = (positionMs / 1000).toInt()
     SheetTitle(
         "Пропуск заставок",
-        "Разметка берётся у источника и из открытых баз TheIntroDB, IntroDB и AniSkip. Если её нет — отметьте заставку сами: она будет пропускаться во всех сериях.",
+        "Разметка берётся из открытых баз TheIntroDB, IntroDB и AniSkip. Если её нет — отметьте заставку сами: она будет пропускаться во всех сериях.",
     )
     OptionRow("Пропускать автоматически", "Заставки и пересказы — сразу, на титрах — следующая серия", session.autoSkip) { controls.toggleAutoSkip() }
     Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
@@ -661,9 +559,9 @@ private fun SkipSheet(session: PlayerSession, positionMs: Long, controls: Player
 
 @Composable
 private fun EpisodesSheet(session: PlayerSession, controls: PlayerControls) {
-    val series = session.playable as? Playable.Series ?: return
+    val series = session.playable ?: return
     var selected by remember { mutableIntStateOf(series.seasons.indexOfFirst { it.number == session.season }.coerceAtLeast(0)) }
-    SheetTitle("Серии", "${series.seasons.size} ${if (series.seasons.size == 1) "сезон" else "сезонов"} · ${series.sourceName}")
+    SheetTitle("Серии", "${series.seasons.size} ${if (series.seasons.size == 1) "сезон" else "сезонов"}")
     LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         itemsIndexed(series.seasons) { i, s ->
             com.dopomine.film.ui.components.Chip("${s.number} сезон", on = i == selected) { selected = i }

@@ -163,6 +163,7 @@ private fun Content(
                 }
             }
         }
+        item("torrent") { com.dopomine.film.torrent.TorrentCard(movie.id, movie.title) }
         if (movie.genres.isNotEmpty()) {
             item("genres") {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

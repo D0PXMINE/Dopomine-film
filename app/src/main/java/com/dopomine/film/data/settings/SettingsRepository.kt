@@ -8,7 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.dopomine.film.BuildConfig
+import androidx.datastore.preferences.core.intPreferencesKey
 import com.dopomine.film.ui.theme.ThemeMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,8 +24,9 @@ private val Context.dataStore by preferencesDataStore(name = "settings")
 data class AppSettings(
     val theme: ThemeMode = ThemeMode.SYSTEM,
     val animations: Boolean = true,
-    val playerHost: String = BuildConfig.DEFAULT_PLAYER_HOST,
-    val adBlock: Boolean = true,
+    val bufferMiB: Int = 512,
+    val uploadKiB: Int = 0,
+    val externalPlayer: Boolean = false,
     val landscapePlayer: Boolean = true,
     val autoResume: Boolean = true,
     val gestures: Boolean = true,
@@ -41,8 +42,9 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
     private object Keys {
         val theme = stringPreferencesKey("theme")
         val animations = booleanPreferencesKey("animations")
-        val playerHost = stringPreferencesKey("player_host")
-        val adBlock = booleanPreferencesKey("ad_block")
+        val buffer = intPreferencesKey("torrent_buffer_mib")
+        val upload = intPreferencesKey("torrent_upload_kib")
+        val external = booleanPreferencesKey("external_player")
         val landscape = booleanPreferencesKey("landscape_player")
         val autoResume = booleanPreferencesKey("auto_resume")
         val gestures = booleanPreferencesKey("gestures")
@@ -57,8 +59,9 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
         return AppSettings(
             theme = this[Keys.theme]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.theme,
             animations = this[Keys.animations] ?: d.animations,
-            playerHost = this[Keys.playerHost]?.takeIf { it.isNotBlank() } ?: d.playerHost,
-            adBlock = this[Keys.adBlock] ?: d.adBlock,
+            bufferMiB = (this[Keys.buffer] ?: d.bufferMiB).coerceIn(128, 2048),
+            uploadKiB = (this[Keys.upload] ?: 0).coerceIn(0, 65536),
+            externalPlayer = this[Keys.external] ?: false,
             landscapePlayer = this[Keys.landscape] ?: d.landscapePlayer,
             autoResume = this[Keys.autoResume] ?: d.autoResume,
             gestures = this[Keys.gestures] ?: d.gestures,
@@ -77,9 +80,9 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
 
     suspend fun setTheme(mode: ThemeMode) = store.edit { it[Keys.theme] = mode.name }
     suspend fun setAnimations(value: Boolean) = store.edit { it[Keys.animations] = value }
-    suspend fun setPlayerHost(host: String) = store.edit { it[Keys.playerHost] = normalizeHost(host) }
-    suspend fun resetPlayerHost() = store.edit { it.remove(Keys.playerHost) }
-    suspend fun setAdBlock(value: Boolean) = store.edit { it[Keys.adBlock] = value }
+    suspend fun setBuffer(v: Int) = store.edit { it[Keys.buffer] = v.coerceIn(128, 2048) }
+    suspend fun setUpload(v: Int) = store.edit { it[Keys.upload] = v.coerceIn(0, 65536) }
+    suspend fun setExternal(v: Boolean) = store.edit { it[Keys.external] = v }
     suspend fun setLandscapePlayer(value: Boolean) = store.edit { it[Keys.landscape] = value }
     suspend fun setAutoResume(value: Boolean) = store.edit { it[Keys.autoResume] = value }
     suspend fun setGestures(value: Boolean) = store.edit { it[Keys.gestures] = value }
@@ -97,15 +100,4 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
 
     suspend fun setCatalogCheckedAt(value: Long) = store.edit { it[Keys.catalogCheckedAt] = value }
 
-    companion object {
-        /** Accepts "domain.tld", "https://domain.tld/123" etc. and returns "https://domain.tld". */
-        fun normalizeHost(input: String): String {
-            var value = input.trim()
-            if (value.isEmpty()) return BuildConfig.DEFAULT_PLAYER_HOST
-            if (!value.startsWith("http://") && !value.startsWith("https://")) value = "https://$value"
-            val schemeEnd = value.indexOf("://") + 3
-            val pathStart = value.indexOf('/', schemeEnd).takeIf { it > 0 } ?: value.length
-            return value.substring(0, pathStart).lowercase()
-        }
-    }
 }

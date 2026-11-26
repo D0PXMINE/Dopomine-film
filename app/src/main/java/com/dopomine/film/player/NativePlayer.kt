@@ -24,9 +24,6 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import com.dopomine.film.data.net.BROWSER_UA
-import com.dopomine.film.player.resolve.Stream
-import com.dopomine.film.player.resolve.StreamFormat
 import okhttp3.OkHttpClient
 import java.util.Locale
 
@@ -50,10 +47,6 @@ class NativeState {
     var error by mutableStateOf<String?>(null)
 }
 
-/**
- * ExoPlayer behind the native controls. Streams come with the headers their site expects
- * (Referer, Origin, cookies), which are sent with every playlist and segment request.
- */
 @OptIn(UnstableApi::class)
 class NativePlayer(context: Context, private val http: OkHttpClient) {
     val state = NativeState()
@@ -69,10 +62,7 @@ class NativePlayer(context: Context, private val http: OkHttpClient) {
         .setSeekForwardIncrementMs(10_000)
         .build()
 
-    private var stream: Stream? = null
     var preferredVoice: String? = null
-    /** Quality picked among a source's separate files; kept for the next episode. */
-    var preferredQuality: String? = null
     var onEnded: (() -> Unit)? = null
     var onError: ((PlaybackException) -> Unit)? = null
     var onPlayingChanged: ((Boolean) -> Unit)? = null
@@ -109,36 +99,17 @@ class NativePlayer(context: Context, private val http: OkHttpClient) {
     }
 
     fun play(stream: Stream, startMs: Long = 0L, autoPlay: Boolean = true) {
-        val next = stream.variants.firstOrNull { it.label == preferredQuality }?.let(stream::withVariant) ?: stream
-        this.stream = next
         state.error = null
         state.ended = false
         state.audio = emptyList()
         state.qualities = emptyList()
         state.texts = emptyList()
-        val headers = next.headers.filterKeys { !it.equals("User-Agent", true) }
         val dataSource = OkHttpDataSource.Factory(http)
-            .setUserAgent(next.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: BROWSER_UA)
-            .setDefaultRequestProperties(headers)
-        val item = MediaItem.Builder()
-            .setUri(next.url)
-            .apply {
-                when (next.format) {
-                    StreamFormat.HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)
-                    StreamFormat.DASH -> setMimeType(MimeTypes.APPLICATION_MPD)
-                    StreamFormat.PROGRESSIVE -> Unit
-                }
-                if (next.subtitles.isNotEmpty()) {
-                    setSubtitleConfigurations(next.subtitles.map { sub ->
-                        MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(sub.url))
-                            .setMimeType(if (sub.url.substringBefore('?').endsWith(".srt")) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT)
-                            .setLabel(sub.label)
-                            .setLanguage(sub.language)
-                            .build()
-                    })
-                }
-            }
-            .build()
+        val item = MediaItem.Builder().setUri(stream.url)
+            .setSubtitleConfigurations(stream.subtitles.map { sub ->
+                MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(sub.url))
+                    .setMimeType(sub.subtitleMime).setLabel(sub.name.substringAfterLast('/')).build()
+            }).build()
         val source = DefaultMediaSourceFactory(dataSource).createMediaSource(item)
         exo.setMediaSource(source, startMs.coerceAtLeast(0))
         exo.prepare()
@@ -175,13 +146,6 @@ class NativePlayer(context: Context, private val http: OkHttpClient) {
     }
 
     fun selectQuality(key: String) {
-        val current = stream
-        if (current != null && key.startsWith(VARIANT)) {
-            val variant = current.variants.getOrNull(key.removePrefix(VARIANT).toIntOrNull() ?: -1) ?: return
-            preferredQuality = variant.label
-            if (variant.url != current.url) play(current.withVariant(variant), exo.currentPosition, exo.playWhenReady)
-            return
-        }
         if (key == AUTO) {
             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
         } else {
@@ -210,8 +174,7 @@ class NativePlayer(context: Context, private val http: OkHttpClient) {
         exo.currentTracks.groups.take(groupIndex).count { it.type == C.TRACK_TYPE_AUDIO }
 
     private fun labelFor(type: Int, f: Format, ordinal: Int): String = when (type) {
-        C.TRACK_TYPE_AUDIO -> (stream?.audioNames?.getOrNull(ordinal)?.takeIf { it.isNotBlank() }
-            ?: f.label?.takeIf { it.isNotBlank() }
+        C.TRACK_TYPE_AUDIO -> (f.label?.takeIf { it.isNotBlank() }
             ?: f.language?.let { Locale.forLanguageTag(it).getDisplayLanguage(Locale("ru")).replaceFirstChar(Char::uppercase) }
             ?: "Дорожка ${ordinal + 1}").let(::cleanName)
         C.TRACK_TYPE_VIDEO -> qualityName(f)
@@ -241,18 +204,11 @@ class NativePlayer(context: Context, private val http: OkHttpClient) {
         val video = mutableListOf<Pair<Int, TrackOption>>()
         val text = mutableListOf<TrackOption>()
         var audioOrdinal = 0
-        var hiddenSelected = false
         tracks.groups.forEachIndexed { gi, group ->
             when (group.type) {
                 C.TRACK_TYPE_AUDIO -> {
-                    // HLS/DASH voice-overs are separate renditions: one group each
-                    val hidden = isRemovedVoice(audioOrdinal)
                     for (ti in 0 until group.length) {
                         if (!group.isTrackSupported(ti)) continue
-                        if (hidden) {
-                            hiddenSelected = hiddenSelected || group.isTrackSelected(ti)
-                            continue
-                        }
                         val f = group.getTrackFormat(ti)
                         val label = labelFor(C.TRACK_TYPE_AUDIO, f, audioOrdinal)
                         audio += TrackOption("$gi:$ti", label, f.channelCount.takeIf { it > 2 }?.let { "$it.1" }, group.isTrackSelected(ti))
@@ -272,11 +228,7 @@ class NativePlayer(context: Context, private val http: OkHttpClient) {
             }
         }
         val autoQuality = exo.trackSelectionParameters.overrides.keys.none { it.type == C.TRACK_TYPE_VIDEO }
-        val variants = stream?.variants.orEmpty()
-        state.qualities = if (variants.isNotEmpty()) {
-            // one file per quality: switching reloads the chosen file at the same position
-            variants.mapIndexed { i, v -> TrackOption("$VARIANT$i", v.label, null, v.url == stream?.url) }
-        } else if (video.isEmpty()) emptyList() else
+        state.qualities = if (video.isEmpty()) emptyList() else
             listOf(TrackOption(AUTO, "Авто", null, autoQuality)) +
                 video.distinctBy { it.first }.sortedByDescending { it.first }.map { (_, o) -> if (autoQuality) o.copy(selected = false) else o }
         // several renditions can share a name ("Оригинал. Комментарии" ×4): number the repeats
@@ -294,17 +246,7 @@ class NativePlayer(context: Context, private val http: OkHttpClient) {
         val wanted = preferredVoice
         if (wanted != null && named.size > 1 && named.none { it.selected && it.label == wanted }) {
             named.firstOrNull { it.label == wanted }?.let { select(C.TRACK_TYPE_AUDIO, it.key) }
-        } else if (hiddenSelected && named.none { it.selected }) {
-            // the player started on a rendition the source marks as removed
-            named.firstOrNull()?.let { select(C.TRACK_TYPE_AUDIO, it.key) }
         }
-    }
-
-    /** Collaps names renditions it no longer offers "delete"; they are left out of the menu. */
-    private fun isRemovedVoice(ordinal: Int): Boolean {
-        val names = stream?.audioNames.orEmpty()
-        return names.getOrNull(ordinal)?.trim()?.equals("delete", ignoreCase = true) == true &&
-            names.any { !it.trim().equals("delete", ignoreCase = true) }
     }
 
     private fun describe(e: PlaybackException): String = when (e.errorCode) {
@@ -326,6 +268,5 @@ class NativePlayer(context: Context, private val http: OkHttpClient) {
     companion object {
         const val AUTO = "auto"
         const val OFF = "off"
-        private const val VARIANT = "v:"
     }
 }

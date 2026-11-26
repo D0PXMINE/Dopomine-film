@@ -1,5 +1,7 @@
 package com.dopomine.film.ui.settings
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +18,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -71,7 +72,7 @@ fun SettingsScreen(nav: Nav) {
             vm.consumeMessage()
         }
     }
-    var host by rememberSaveable(s.playerHost) { mutableStateOf(s.playerHost) }
+    var rate by rememberSaveable(s.uploadKiB) { mutableStateOf(s.uploadKiB.toString()) }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -88,20 +89,22 @@ fun SettingsScreen(nav: Nav) {
                     Toggle("Анимация точек", "Живые узоры на баннерах и пустых экранах", s.animations, vm::setAnimations)
 
                     Group("плеер")
-                    Toggle("Блокировать рекламу", "Фильтр рекламы, всплывающих окон и переходов на чужие сайты", s.adBlock, vm::setAdBlock)
                     Toggle("Горизонтальный режим", "Открывать плеер сразу в альбомной ориентации", s.landscapePlayer, vm::setLandscape)
                     Toggle("Продолжать с места остановки", "Запоминать позицию для каждого фильма и серии", s.autoResume, vm::setAutoResume)
                     Toggle("Следующая серия", "Включать следующую серию автоматически", s.autoNext, vm::setAutoNext)
                     Toggle("Пропускать заставки", "Заставки и пересказы — сразу, на титрах — следующая серия. Кнопка «Пропустить» есть всегда", s.autoSkip, vm::setAutoSkip)
                     Toggle("Жесты", "Свайп слева — яркость, справа — громкость, по горизонтали — перемотка", s.gestures, vm::setGestures)
                     Spacer(Modifier.height(8.dp))
-                    Text("Адрес плеера", style = Type.item, color = T.text)
-                    Text("Сайт из скрипта: видео ищется на его странице адрес/ID. Если он сменит зеркало — укажите новое.", style = Type.mono, color = T.text3)
-                    Field(host, { host = it })
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Pill("Сохранить", { vm.setPlayerHost(host) }, primary = true)
-                        Pill("По умолчанию", vm::resetPlayerHost)
+                    Text("Буфер просмотра", style = Type.item, color = T.text)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(128, 256, 512, 1024, 2048).forEach { size ->
+                            Pill("$size МиБ", { vm.setBuffer(size) }, primary = s.bufferMiB == size)
+                        }
                     }
+                    Text("Лимит отдачи, КиБ/с · 0 — без ограничения", style = Type.mono, color = T.text2)
+                    Field(rate, { rate = it.filter(Char::isDigit).take(5) })
+                    Pill("Сохранить", { rate.toIntOrNull()?.takeIf { it in 0..65536 }?.let(vm::setUpload) })
+                    Toggle("Внешний плеер по умолчанию", "Открывать файл раздачи в установленном видеоплеере", s.externalPlayer, vm::setExternal)
 
                     Group("каталог")
                     val info = vm.catalogInfo
@@ -113,7 +116,7 @@ fun SettingsScreen(nav: Nav) {
                     Pill(if (vm.updating) "Проверяем…" else "Проверить обновление", vm::updateCatalog)
 
                     Group("данные")
-                    Action("Очистить кэш", "Картинки, ответы сайтов и данные плеера") { vm.clearCache(context) }
+                    Action("Очистить кэш", "Постеры и сохранённые ответы каталога") { vm.clearCache(context) }
                     Action("Очистить историю", "«Продолжить просмотр» и позиции просмотра") { vm.clearHistory() }
 
                     Spacer(Modifier.height(24.dp))
