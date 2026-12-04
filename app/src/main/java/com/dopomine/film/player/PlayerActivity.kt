@@ -290,7 +290,7 @@ class PlayerActivity : ComponentActivity(), PlayerControls {
                 val appSettings by container.settings.state.collectAsStateWithLifecycle()
                 // the player is always dark, whatever the app theme
                 DopomineTheme(ThemeMode.DARK) {
-                    if (showSource) SourceDialog(movie.id, movie.title, onSaved = { showSource = false; begin() }, onDismiss = { finish() })
+                    if (showSource) SourceDialog(movie, onSaved = { showSource = false; begin() }, onDismiss = { finish() })
                     if (showFiles) FilePicker(files.filter { it.video }, mappings, movie.type.isSeries, lastEpisode,
                         onPick = ::selectFile, onDismiss = { showFiles = false; if (currentStream == null) finish() })
                     PlayerScreen(session, native.state, this@PlayerActivity, gesturesEnabled = appSettings?.gestures ?: true)

@@ -30,7 +30,7 @@ jobs:
           node-version: '22'
 
       - name: Android NDK
-        run: sdkmanager "ndk;27.2.12479018"
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"'
 
       - name: Unit tests
         run: ./gradlew --no-daemon :app:testDebugUnitTest
@@ -58,8 +58,8 @@ jobs:
             echo "::warning::SIGNING_KEYSTORE and SIGNING_PASSWORD do not open the key (key file from the secret: $(stat -c %s "$key") bytes, password: ${#password} characters). The APK is signed with a throwaway debug key."
           fi
 
-      - name: Build release APK
-        run: ./gradlew --no-daemon :app:assembleRelease
+      - name: Build release and standalone test APKs
+        run: ./gradlew --no-daemon :app:assembleRelease :app:assembleDebug
 
       # the APK also lives in release/; a full artifact quota should not turn the build red
       - uses: actions/upload-artifact@v4
@@ -68,6 +68,11 @@ jobs:
           name: Dopamine-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dopamine-standalone-test
+          path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
 
   prerelease:
@@ -82,7 +87,11 @@ jobs:
         with:
           name: Dopamine-apk
           path: candidate
-      - name: Publish Android 3.0.0 with the original signing certificate
+      - uses: actions/download-artifact@v4
+        with:
+          name: Dopamine-standalone-test
+          path: standalone
+      - name: Publish Android 3.0.1 preview
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -90,16 +99,21 @@ jobs:
           set -euo pipefail
           apk=candidate/app-release.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          [[ "$("$tools/aapt" dump badging "$apk" | awk -F"'" '/^package:/{print $6}')" == "3.0.0" ]] || exit 0
+          [[ "$("$tools/aapt" dump badging "$apk" | awk -F"'" '/^package:/{print $6}')" == "3.0.1" ]] || exit 0
           cert() { "$tools/apksigner" verify --print-certs "$1" | awk '/Signer #1 certificate SHA-256 digest:/{print $NF}'; }
           original=$(cert release/Dopamine-2.4.0.apk)
-          if [[ -z "$original" || "$(cert "$apk")" != "$original" ]]; then
-            echo "::warning::Test build only. Publishing an update requires the original signing key."
-            exit 0
-          fi
-          tag=android-3.0.0-preview
+          tag=android-3.0.1-preview
           if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
-          cp "$apk" Dopamine-3.0.0.apk
-          gh release create "$tag" Dopamine-3.0.0.apk --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Android 3.0.0 · предварительная версия" \
-            --notes "Просмотр по magnet и .torrent с временным буфером. APK подписан ключом версии 2.4.0. При частых перемотках с единственным пиром может потребоваться повторное открытие просмотра."
+          if [[ -n "$original" && "$(cert "$apk")" == "$original" ]]; then
+            file=Dopamine-3.0.1.apk
+            cp "$apk" "$file"
+            note="APK подписан ключом версии 2.4.0 и подходит для обновления."
+          else
+            file=Dopamine-3.0.1-debug.apk
+            test "$("$tools/aapt" dump badging standalone/app-debug.apk | awk -F"'" '/^package:/{print $2}')" = "com.dopomine.film.debug"
+            cp standalone/app-debug.apk "$file"
+            note="Тестовый APK устанавливается отдельно от основной версии и использует свой каталог избранного и истории."
+          fi
+          gh release create "$tag" "$file" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Android 3.0.1 · предварительная версия" \
+            --notes "На карточке фильма или сериала нажмите «Выбрать раздачу». JacRed покажет варианты с озвучками и сидами. $note При частых перемотках с единственным пиром может потребоваться повторное открытие просмотра."
