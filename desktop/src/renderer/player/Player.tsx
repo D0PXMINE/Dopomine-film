@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Movie, Segment } from "../../shared/types";
 import { isSeries } from "../../shared/types";
 import type { EpisodeMapping, Season, Stream, TorrentFile, TorrentState } from "../../shared/torrent";
-import { baseName, episodeList, isVideo, nextEpisode as nextOf, progressKey, streamFor, summary } from "../../shared/torrent";
+import { baseName, episodeList, isVideo, nextEpisode as nextOf, placeOf, progressKey, startEpisode, streamFor, summary } from "../../shared/torrent";
 import { inSegment, merge, SEGMENT_TITLE, SKIP_LABEL, segmentEnd, skipRequest } from "../../shared/segments";
 import { Halftone } from "../halftone/Halftone";
 import { api } from "../lib/api";
@@ -85,10 +85,10 @@ export default function Player({ movie }: { movie: Movie }) {
   const autoSkip = settings?.autoSkip ?? false;
 
   const video = () => videoRef.current!;
-  const seasons: Season[] = useMemo(() => episodeList(files, mappings), [files, mappings]);
+  const series = isSeries(movie.type);
+  const seasons: Season[] = useMemo(() => episodeList(files, mappings, series), [files, mappings, series]);
   const seasonsRef = useRef(seasons);
   seasonsRef.current = seasons;
-  const series = isSeries(movie.type);
   const videos = useMemo(() => files.filter(isVideo), [files]);
 
   // ---- progress ------------------------------------------------------------------------------
@@ -181,12 +181,13 @@ export default function Player({ movie }: { movie: Movie }) {
     }
   }, [movie.title, saveProgress]);
 
-  const selectFile = useCallback(async (file: TorrentFile, numbers: [number, number] | null) => {
+  /** [remember]: the numbers were given by the viewer for this file, and are kept for the release. */
+  const selectFile = useCallback(async (file: TorrentFile, numbers: [number, number] | null, remember = true) => {
     setShowFiles(false);
     saveProgress();
     const all = ctx.current.files;
     let maps = ctx.current.mappings;
-    if (numbers) {
+    if (numbers && remember) {
       void api.torrent.mapEpisode(movie.id, file.index, numbers[0], numbers[1]);
       maps = [...maps.filter(m => m.fileIndex != file.index), { fileIndex: file.index, season: numbers[0], episode: numbers[1] }];
       setMappings(maps);
@@ -243,14 +244,21 @@ export default function Player({ movie }: { movie: Movie }) {
         setError({ message: "В раздаче нет видеофайлов", unsupported: false });
         setPhase("error");
         stopSession();
-      } else if (list.length == 1 && !isSeries(movie.type)) {
+      } else if (isSeries(movie.type)) {
+        // a show starts where it was left, or at its first episode; the others are in «Серии»
+        void (async () => {
+          const start = startEpisode(episodeList(state.files, ctx.current.mappings), await api.library.lastWatched(movie.id));
+          if (start) void selectFile(start.file, [start.season, start.number], false);
+          else { setPhase("files"); setShowFiles(true); }
+        })();
+      } else if (list.length == 1) {
         void selectFile(list[0], null);
       } else {
         setPhase("files");
         setShowFiles(true);
       }
     }
-  }), [movie.type, selectFile, stopSession]);
+  }), [movie.id, movie.type, selectFile, stopSession]);
 
   // ---- setup -------------------------------------------------------------------------------------
 
@@ -293,7 +301,7 @@ export default function Player({ movie }: { movie: Movie }) {
 
   const nextEpisode = useCallback(() => {
     const n = nextRef();
-    if (n) void selectFile(n.file, [n.season, n.number]);
+    if (n) void selectFile(n.file, [n.season, n.number], false);
   }, [nextRef, selectFile]);
 
   // ---- intro skipping ----------------------------------------------------------------------------
@@ -711,7 +719,7 @@ export default function Player({ movie }: { movie: Movie }) {
             <button type="button" className="p-icon sm" onClick={() => setPanel(null)}><Icon name="x" size={16} /></button>
           </div>
           <div className="player-panel-body scroll">
-            {panel == "episodes" && <Episodes seasons={seasons} item={item} onPick={ep => { setPanel(null); void selectFile(ep.file, [ep.season, ep.number]); }} />}
+            {panel == "episodes" && <Episodes seasons={seasons} item={item} onPick={ep => { setPanel(null); void selectFile(ep.file, [ep.season, ep.number], false); }} />}
             {panel == "voice" && audio.map(t => <Option key={t.key} title={t.label} subtitle={t.detail} selected={t.selected} onClick={() => { const label = e?.setAudio(t.key); if (label) void api.library.setVoice(movie.id, label); setPanel(null); }} />)}
             {panel == "subs" && (
               <>
@@ -728,7 +736,8 @@ export default function Player({ movie }: { movie: Movie }) {
         </aside>
       )}
 
-      <FilePicker open={showFiles && videos.length > 0} files={videos} mappings={mappings} series={series} last={last}
+      <FilePicker open={showFiles && videos.length > 0} files={videos} mappings={mappings} series={series}
+        last={item?.season != null && item.episode != null ? [item.season, item.episode] : last} place={f => placeOf(seasons, f)}
         onPick={(f, n) => void selectFile(f, n)}
         onClose={() => {
           setShowFiles(false);

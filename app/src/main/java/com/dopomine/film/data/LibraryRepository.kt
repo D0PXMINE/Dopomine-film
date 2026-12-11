@@ -67,6 +67,14 @@ class LibraryRepository(private val db: AppDatabase) {
         return if (h.lastSeason != null && h.lastEpisode != null) h.lastSeason to h.lastEpisode else null
     }
 
+    /** The episode watched last and whether it was watched to the end, or null before the first one. */
+    suspend fun lastWatched(movieId: Int): Triple<Int, Int, Boolean>? {
+        val h = db.history().get(movieId) ?: return null
+        val season = h.lastSeason ?: return null
+        val episode = h.lastEpisode ?: return null
+        return Triple(season, episode, h.durationSec > 0 && h.positionSec >= h.durationSec)
+    }
+
     suspend fun saveProgress(movieId: Int, item: String, positionMs: Long, durationMs: Long, season: Int? = null, episode: Int? = null) {
         val duration = (durationMs / 1000.0).roundToInt()
         if (duration <= 0) return

@@ -55,11 +55,18 @@ object Magnets {
 private val seasonEpisode = Regex("(?i)(?:s(\\d{1,3})[ ._-]*e(\\d{1,4})|(?<!\\d)(\\d{1,2})x(\\d{1,3})(?!\\d))")
 /** "[Group] Title - 05 [1080p].mkv", "Title - 12v2.mkv": episodes numbered within one season, as anime releases do. */
 private val dashEpisode = Regex("\\s[-–]\\s(\\d{1,3})(?:v\\d)?(?=\\s*(?:[\\[(.]|[-–]\\s|$))")
-/** "Title S2/", "Season 3/", "Сезон 2/" in the folders above such a file. */
+/** "Title S2/", "Season 3/", "Season_01/", "Сезон 2/" in the folders above such a file. */
 private val folderSeason = Regex("(?iu)(?:season|сезон)[ ._-]*(\\d{1,2})(?!\\d)|(?<![a-z0-9])s(\\d{1,2})(?![0-9e])")
+/** "Show.E05.mkv", "Episode 5", "Серия 5", "5 серия". */
+private val namedEpisode = Regex("(?iu)(?<![\\p{L}\\d])(?:e|ep|episode|серия|эпизод)[ ._-]*(\\d{1,4})(?!\\d)|(?<!\\d)(\\d{1,4})[ ._-]*(?:серия|эпизод)")
+/** "01. Пилот.mkv", "01 - Pilot.mkv", "001.mkv": the number the name starts with. */
+private val leadingEpisode = Regex("^(\\d{1,3})(?=[ ._)\\]-]|$)")
+/** "[Group] Title 05 [1080p].mkv", "Title 05.mkv": a number alone at the end of the name. */
+private val trailingEpisode = Regex("(?<=[\\s_])(\\d{1,3})(?:v\\d)?(?=\\s*(?:[\\[(]|$))")
 
 /** Season and episode from a path inside a torrent: the file name first, since a pack's folder
- * ("Show.S01E01-E08/") would give every file the same numbers; then the whole path. */
+ * ("Show.S01E01-E08/") would give every file the same numbers; then the whole path. A name with only
+ * an episode number ("Season_01/01. Пилот.mkv") takes its season from the folders, or season 1. */
 fun episodeNumbers(path: String): Pair<Int, Int>? {
     val base = path.substringAfterLast('/')
     for (text in listOf(base, path)) {
@@ -67,11 +74,15 @@ fun episodeNumbers(path: String): Pair<Int, Int>? {
         val numbers = hit.groupValues.drop(1).mapNotNull(String::toIntOrNull)
         return numbers[0] to numbers[1]
     }
-    val episode = dashEpisode.find(base)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } ?: return null
-    val season = folderSeason.findAll(path.substringBeforeLast('/', "")).lastOrNull()
-        ?.groupValues?.drop(1)?.firstNotNullOfOrNull(String::toIntOrNull)
-    return (season ?: 1) to episode
+    val stem = base.substringBeforeLast('.')
+    val episode = (dashEpisode.find(base) ?: namedEpisode.find(stem) ?: leadingEpisode.find(stem) ?: trailingEpisode.find(stem))
+        ?.groupValues?.drop(1)?.firstNotNullOfOrNull(String::toIntOrNull)?.takeIf { it > 0 } ?: return null
+    return (seasonOfFolder(path) ?: 1) to episode
 }
+
+/** The season named by the folders above a file, if any. */
+fun seasonOfFolder(path: String): Int? = folderSeason.findAll(path.substringBeforeLast('/', "")).lastOrNull()
+    ?.groupValues?.drop(1)?.firstNotNullOfOrNull(String::toIntOrNull)
 
 data class TorrentFile(val index: Int, val name: String, val size: Long, val url: String) {
     val extension get() = name.substringAfterLast('.', "").lowercase()

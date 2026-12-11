@@ -196,6 +196,7 @@ export interface DpmApi {
     saveProgress(movieId: number, item: string, positionMs: number, durationMs: number, season?: number | null, episode?: number | null): Promise<void>;
     position(movieId: number, item: string): Promise<number | null>;
     lastEpisode(movieId: number): Promise<[number, number] | null>;
+    lastWatched(movieId: number): Promise<{ season: number; episode: number; finished: boolean } | null>;
     /** The voice-over picked last time for a title. */
     voice(movieId: number): Promise<string | null>;
     setVoice(movieId: number, name: string): Promise<void>;

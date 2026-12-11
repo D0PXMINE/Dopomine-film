@@ -33,6 +33,7 @@ const api: DpmApi = {
     saveProgress: call("library.saveProgress"),
     position: call("library.position"),
     lastEpisode: call("library.lastEpisode"),
+    lastWatched: call("library.lastWatched"),
     voice: call("library.voice"),
     setVoice: call("library.setVoice"),
     onChange: (l: () => void) => subscribe("library.changed", l),

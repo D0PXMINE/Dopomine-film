@@ -116,6 +116,7 @@ function registerIpc() {
   handle("library.saveProgress", (id: number, item: string, pos: number, dur: number, s?: number | null, e?: number | null) => store.saveProgress(id, item, pos, dur, s, e));
   handle("library.position", (id: number, item: string) => store.position(id, item));
   handle("library.lastEpisode", (id: number) => store.lastEpisode(id));
+  handle("library.lastWatched", (id: number) => store.lastWatched(id));
   handle("library.voice", (id: number) => store.voice(id));
   handle("library.setVoice", (id: number, name: string) => store.setVoice(id, name));
 

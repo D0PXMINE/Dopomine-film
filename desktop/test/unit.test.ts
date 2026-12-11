@@ -12,7 +12,7 @@ import { parseReleases, releaseQuery } from "../src/main/releases";
 import { command, findPlayer, playerName } from "../src/main/external";
 import { decode } from "../src/main/torrent";
 import type { TorrentFile } from "../src/shared/torrent";
-import { assToVtt, episodeList, episodeNumbers, infoHash, nextEpisode, progressKey, srtToVtt, streamFor, subtitleLabel, validMagnet } from "../src/shared/torrent";
+import { assToVtt, episodeList, episodeNumbers, infoHash, naturalCompare, nextEpisode, placeOf, progressKey, srtToVtt, startEpisode, streamFor, subtitleLabel, validMagnet } from "../src/shared/torrent";
 
 const hour = 3_600_000;
 const seg = (kind: Segment["kind"], startMs: number, endMs: number | null, source = "x"): Segment => ({ kind, startMs, endMs, source });
@@ -221,6 +221,40 @@ test("episode numbers prefer the file name over the folder", () => {
   assert.deepEqual(episodeNumbers("Show.S02E03/video.mkv"), [2, 3]);
   assert.equal(episodeNumbers("Movie.2019.1080p.mkv"), null);
   assert.equal(episodeNumbers("Title - Part One.mkv"), null);
+});
+
+test("episode numbers without a season in the name", () => {
+  assert.deepEqual(episodeNumbers("The Big Bang Theory/Season_01/01. Пилот.mkv"), [1, 1]);
+  assert.deepEqual(episodeNumbers("The Big Bang Theory/Season_01/02. Теория квартирного хаоса.mkv"), [1, 2]);
+  assert.deepEqual(episodeNumbers("Show/Сезон 2/10 - Title.mkv"), [2, 10]);
+  assert.deepEqual(episodeNumbers("Show/Серия 4.mkv"), [1, 4]);
+  assert.deepEqual(episodeNumbers("Show/Season 3/4 серия.avi"), [3, 4]);
+  assert.deepEqual(episodeNumbers("Show/Show.E07.1080p.mkv"), [1, 7]);
+  assert.deepEqual(episodeNumbers("[Group] Title 09 [1080p].mkv"), [1, 9]);
+  assert.equal(episodeNumbers("Movie 2049 (2017).mkv"), null);
+  assert.equal(episodeNumbers("1917.2019.1080p.mkv"), null);
+  assert.equal(episodeNumbers("Title.1080p.WEB-DL.H.265.EAC3.mkv"), null);
+});
+
+test("a show gets every video as an episode and starts where it was left", () => {
+  const f = (i: number, name: string, size = 100): TorrentFile => ({ index: i, name, size, url: "" });
+  const files = [f(0, "Show/Season 2/Finale.mkv"), f(1, "Show/Season 1/10. Ten.mkv"), f(2, "Show/Season 1/2. Two.mkv"),
+    f(3, "Show/Season 1/Pilot.mkv"), f(4, "Show/Sample/sample.mkv", 1), f(5, "Show/Season 1/2. Two.sample.mkv", 1), f(6, "Show/Season 1/2. Two.srt")];
+  const list = episodeList(files, []);
+  // numbered ones keep their numbers, "Pilot" follows them; the larger "2. Two" wins over its sample
+  assert.deepEqual(list.map(s => [s.number, s.episodes.map(e => [e.number, e.file.index])]), [[1, [[2, 2], [10, 1], [11, 3]]], [2, [[1, 0]]]]);
+  assert.deepEqual(placeOf(list, files[3]), [1, 11]);
+  assert.equal(startEpisode(list, null)?.file.index, 2);
+  assert.equal(startEpisode(list, { season: 1, episode: 10, finished: false })?.file.index, 1);
+  assert.equal(startEpisode(list, { season: 1, episode: 11, finished: true })?.file.index, 0);
+  assert.equal(startEpisode(list, { season: 2, episode: 1, finished: true })?.file.index, 0);
+  assert.equal(startEpisode(list, { season: 5, episode: 1, finished: false })?.file.index, 2);
+  // specials (season 0) are not where a show starts
+  assert.equal(startEpisode(episodeList([f(0, "S00E01.mkv"), f(1, "S01E01.mkv")], []), null)?.file.index, 1);
+  // a film gets episodes only when it holds two numbered videos
+  assert.deepEqual(episodeList([f(0, "Movie (2010)/300.mkv")], [], false), []);
+  assert.deepEqual(episodeList([f(0, "Movie.mkv")], []).map(s => s.episodes.map(e => e.number)), [[1]]);
+  assert.deepEqual(["a10", "10", "2", "a2", "1"].sort(naturalCompare), ["1", "2", "10", "a2", "a10"]);
 });
 
 test("episode list: mappings win, one file per number, seasons in order", () => {

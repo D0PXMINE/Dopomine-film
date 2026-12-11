@@ -205,6 +205,13 @@ export function position(movieId: number, item: string): number | null {
   return p.positionSec;
 }
 
+/** The episode watched last and whether it was watched to the end, or null before the first one. */
+export function lastWatched(movieId: number): { season: number; episode: number; finished: boolean } | null {
+  const h = load().history.find(x => x.movie.id == movieId);
+  if (h?.lastSeason == null || h.lastEpisode == null) return null;
+  return { season: h.lastSeason, episode: h.lastEpisode, finished: h.durationSec > 0 && h.positionSec > h.durationSec - 60 };
+}
+
 export function lastEpisode(movieId: number): [number, number] | null {
   const h = load().history.find(x => x.movie.id == movieId);
   return h?.lastSeason != null && h.lastEpisode != null ? [h.lastSeason, h.lastEpisode] : null;

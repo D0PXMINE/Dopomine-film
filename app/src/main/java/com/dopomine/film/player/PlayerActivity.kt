@@ -205,11 +205,12 @@ class PlayerActivity : ComponentActivity(), PlayerControls {
                     session.mode = Mode.ERROR
                 } else if (state.files.isNotEmpty() && files.isEmpty()) {
                     files = state.files
-                    session.playable = episodeList(files, mappings)
+                    session.playable = episodeList(files, mappings, movie.type.isSeries)
                     val videos = files.filter { it.video }
                     when {
                         videos.isEmpty() -> { session.error = "В раздаче нет видеофайлов"; session.mode = Mode.ERROR; TorrentService.stop(this@PlayerActivity, sessionKey) }
-                        videos.size == 1 && !movie.type.isSeries -> selectFile(videos.first(), null)
+                        movie.type.isSeries -> startSeries()
+                        videos.size == 1 -> selectFile(videos.first(), null)
                         else -> showFiles = true
                     }
                 }
@@ -217,16 +218,32 @@ class PlayerActivity : ComponentActivity(), PlayerControls {
         }
     }
 
-    private fun selectFile(file: TorrentFile, numbers: Pair<Int, Int>?) {
+    /** A show starts where it was left: the episode watched last (the next one once it was watched to
+     * the end), else the first episode of the first season. Other episodes are in «Серии». */
+    private suspend fun startSeries() {
+        val episodes = session.playable?.seasons.orEmpty().flatMap { it.episodes }
+        if (episodes.isEmpty()) { showFiles = true; return }
+        val last = container.library.lastWatched(movie.id)
+        val at = last?.let { (s, e, _) -> episodes.indexOfFirst { it.season == s && it.number == e } } ?: -1
+        val episode = when {
+            at < 0 -> episodes.firstOrNull { it.season >= 1 } ?: episodes.first()
+            last?.third == true -> episodes.getOrNull(at + 1) ?: episodes[at]
+            else -> episodes[at]
+        }
+        selectFile(episode.stream.file, episode.season to episode.number, remember = false)
+    }
+
+    /** [remember]: the numbers were given by the user for this file, and are kept for the release. */
+    private fun selectFile(file: TorrentFile, numbers: Pair<Int, Int>?, remember: Boolean = true) {
         showFiles = false
         lifecycleScope.launch {
             saveProgress()
-            if (numbers != null) {
+            if (numbers != null && remember) {
                 val mapping = EpisodeMapping(movie.id, file.index, numbers.first, numbers.second)
                 container.database.torrents().mapEpisode(mapping)
                 mappings = mappings.filterNot { it.fileIndex == file.index } + mapping
             }
-            session.playable = episodeList(files, mappings)
+            session.playable = episodeList(files, mappings, movie.type.isSeries)
             val stream = streamFor(file, files)
             val key = when {
                 numbers != null -> "s${numbers.first}e${numbers.second}"
@@ -253,6 +270,10 @@ class PlayerActivity : ComponentActivity(), PlayerControls {
     }
 
     override fun chooseFile() { showFiles = true }
+
+    /** A file's place in the show as the player numbers it. */
+    private fun numbersOf(file: TorrentFile): Pair<Int, Int>? = session.playable?.seasons.orEmpty()
+        .firstNotNullOfOrNull { s -> s.episodes.firstOrNull { it.stream.file.index == file.index }?.let { s.number to it.number } }
     override fun openExternal() { openExternalPlayer() }
     private fun openExternalPlayer(): Boolean {
         val stream = currentStream ?: return false
@@ -309,8 +330,9 @@ class PlayerActivity : ComponentActivity(), PlayerControls {
                 // the player is always dark, whatever the app theme
                 DopomineTheme(ThemeMode.DARK) {
                     if (showSource) SourceDialog(movie, onSaved = { showSource = false; begin() }, onDismiss = { finish() })
-                    if (showFiles && files.any { it.video }) FilePicker(files.filter { it.video }, mappings, movie.type.isSeries, lastEpisode,
-                        onPick = ::selectFile, onDismiss = { showFiles = false; if (currentStream == null) finish() })
+                    if (showFiles && files.any { it.video }) FilePicker(files.filter { it.video }, mappings, movie.type.isSeries,
+                        itemSeason?.let { s -> itemEpisode?.let { s to it } } ?: lastEpisode, ::numbersOf,
+                        onPick = { file, numbers -> selectFile(file, numbers) }, onDismiss = { showFiles = false; if (currentStream == null) finish() })
                     PlayerScreen(session, native.state, this@PlayerActivity, gesturesEnabled = appSettings?.gestures ?: true)
                 }
             }
@@ -600,7 +622,7 @@ class PlayerActivity : ComponentActivity(), PlayerControls {
     override fun playEpisode(season: Int, episode: Int) {
         session.sheet = null
         val file = session.playable?.seasons?.firstOrNull { it.number == season }?.episodes?.firstOrNull { it.number == episode }?.stream?.file ?: return
-        selectFile(file, season to episode)
+        selectFile(file, season to episode, remember = false)
     }
 
     private fun nextEpisodeRef(): Pair<Int, Int>? {

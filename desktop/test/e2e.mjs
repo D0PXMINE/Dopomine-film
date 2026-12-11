@@ -36,8 +36,10 @@ function makeMedia() {
     "-metadata:s:a:1", "language=eng", "-metadata:s:a:1", "title=Оригинал", path.join(media, "Film.2020", "Film.2020.1080p.mkv"));
   fs.writeFileSync(path.join(media, "Film.2020", "Film.2020.1080p.rus.srt"), "1\r\n00:00:00,500 --> 00:00:39,000\r\nПроверка субтитров\r\n");
   fs.writeFileSync(path.join(media, "Film.2020", "Subs", "English.srt"), "1\n00:00:00,500 --> 00:00:39,000\nSubtitle check\n");
-  fs.mkdirSync(path.join(media, "Show.S01"), { recursive: true });
-  for (const n of [1, 2]) ff(...src(12, 300 + n * 100), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "25", "-c:a", "aac", path.join(media, "Show.S01", `Show.S01E0${n}.mkv`));
+  // named as many Russian releases are: the season in the folder, the episode at the start of the name
+  fs.mkdirSync(path.join(media, "Show", "Season_01"), { recursive: true });
+  for (const [n, title] of [[1, "Пилот"], [2, "Теория квартирного хаоса"]])
+    ff(...src(12, 300 + n * 100), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "25", "-c:a", "aac", path.join(media, "Show", "Season_01", `0${n}. ${title}.mkv`));
   fs.mkdirSync(path.join(media, "Silent"), { recursive: true });
   ff(...src(20, 440), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "ac3", path.join(media, "Silent", "Silent.2019.mkv"));
   fs.mkdirSync(path.join(media, "Old"), { recursive: true });
@@ -147,7 +149,7 @@ try {
 
 async function torrentChecks() {
   makeMedia();
-  const [film, show, silent, old] = [await seed(path.join(media, "Film.2020")), await seed(path.join(media, "Show.S01")), await seed(path.join(media, "Silent")), await seed(path.join(media, "Old"))];
+  const [film, show, silent, old] = [await seed(path.join(media, "Film.2020")), await seed(path.join(media, "Show")), await seed(path.join(media, "Silent")), await seed(path.join(media, "Old"))];
   const phase = () => page.evaluate(() => document.querySelector(".player")?.dataset.phase ?? null);
   const time = () => page.evaluate(() => document.querySelector(".player-video")?.currentTime ?? 0);
   const waitFor = async (what, ok, ms = 60_000) => {
@@ -223,27 +225,35 @@ async function torrentChecks() {
   const saved = await page.evaluate(async () => (await window.dpm.library.history()).find(h => h.movie.id == 301)?.positionSec ?? null);
   check("position saved for the film", saved != null && saved > 0, String(saved));
 
-  // 2) a show: the file picker with the episode numbers, then the next episode on its own
+  // 2) a show: no file picker, the first episode starts, then the next one on its own; reopened, it
+  //    goes on after the episode watched last
   await page.evaluate(m => window.dpm.torrent.attach(464963, m), show);
   await page.evaluate(() => window.__dpmTestPlay?.(464963));
-  await page.waitForSelector(".file-picker", { timeout: 60_000 });
-  const fields = await page.locator(".file-picker .episode-fields input").evaluateAll(els => els.map(e => e.value));
-  check("file picker: episode numbers from the names", fields.join("x") == "1x1", fields.join("x"));
-  await shot("13_file_picker");
-  await page.locator(".file-picker .btn", { hasText: "Смотреть" }).click();
-  check("episode plays", await waitFor("episode 1", async () => (await phase()) == "playing" && (await time()) > 1));
+  const subtitle = async () => (await page.locator(".player-subtitle").textContent().catch(() => "")) ?? "";
+  const first = await waitFor("episode 1", async () => (await phase()) == "playing" && (await time()) > 1, 60_000);
+  check("a show starts at its first episode, without the file picker", first && (await page.locator(".file-picker").count()) == 0 && (await subtitle()).includes("1 сезон · 1 серия"), await subtitle());
   await page.evaluate(() => { const v = document.querySelector(".player-video"); v.currentTime = v.duration - 1; });
-  const next = await waitFor("episode 2", async () => (await page.locator(".player-subtitle").textContent())?.includes("1 сезон · 2 серия") && (await time()) > 1, 40_000);
-  check("next episode starts on its own", next, (await page.locator(".player-subtitle").textContent()) ?? "");
+  const next = await waitFor("episode 2", async () => (await subtitle()).includes("1 сезон · 2 серия") && (await time()) > 1, 40_000);
+  check("next episode starts on its own", next, await subtitle());
   await page.mouse.move(600, 400);
   await page.locator(".p-pill", { hasText: "Серии" }).click();
   const episodes = await page.locator(".player-panel .p-option .title").allTextContents();
   check("episodes panel", episodes.join(",") == "1 серия,2 серия", episodes.join(","));
-  await shot("14_player_episodes");
+  await shot("13_player_episodes");
+  await page.locator(".player-panel .p-option", { hasText: "1 серия" }).click();
+  check("an episode picked in the panel plays", await waitFor("episode 1 again", async () => (await subtitle()).includes("1 сезон · 1 серия") && (await time()) > 1, 40_000), await subtitle());
+  await waitFor("the episode to be saved", async () =>
+    (await page.evaluate(() => window.dpm.library.history())).find(x => x.movie.id == 464963)?.lastEpisode == 1, 15_000);
   await page.keyboard.press("Escape");
-  await page.keyboard.press("Escape");
+  await waitFor("the player to close", async () => (await page.locator(".player").count()) == 0, 15_000);
+  // a 12 s episode counts as watched to the end, so the show goes on with the next one
+  await page.evaluate(() => window.__dpmTestPlay?.(464963));
+  const resumed = await waitFor("the next episode", async () => (await phase()) == "playing" && (await time()) > 1, 60_000);
+  check("reopened, the show goes on after the episode watched last", resumed && (await subtitle()).includes("1 сезон · 2 серия"), await subtitle());
+  await shot("14_player_resumed");
   const mapped = await page.evaluate(() => window.dpm.torrent.mappings(464963));
-  check("episode mapping saved", mapped.length >= 1, JSON.stringify(mapped));
+  check("no numbers stored for the viewer", mapped.length == 0, JSON.stringify(mapped));
+  await page.keyboard.press("Escape");
 
   // 3) AC3 sound only: Chromium plays the picture, the player suggests the external one
   await page.evaluate(m => window.dpm.torrent.attach(326, m), silent);

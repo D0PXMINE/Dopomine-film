@@ -91,7 +91,7 @@ jobs:
         with:
           name: Dopamine-standalone-test
           path: standalone
-      - name: Publish Android 3.0.2 preview
+      - name: Publish Android 3.0.3 preview
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -99,21 +99,21 @@ jobs:
           set -euo pipefail
           apk=candidate/app-release.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          [[ "$("$tools/aapt" dump badging "$apk" | awk -F"'" '/^package:/{print $6}')" == "3.0.2" ]] || exit 0
+          [[ "$("$tools/aapt" dump badging "$apk" | awk -F"'" '/^package:/{print $6}')" == "3.0.3" ]] || exit 0
           cert() { "$tools/apksigner" verify --print-certs "$1" | awk '/Signer #1 certificate SHA-256 digest:/{print $NF}'; }
           original=$(cert release/Dopamine-2.4.0.apk)
-          tag=android-3.0.2-preview
+          tag=android-3.0.3-preview
           if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
           if [[ -n "$original" && "$(cert "$apk")" == "$original" ]]; then
-            file=Dopamine-3.0.2.apk
+            file=Dopamine-3.0.3.apk
             cp "$apk" "$file"
             note="APK подписан ключом версии 2.4.0 и подходит для обновления."
           else
-            file=Dopamine-3.0.2-debug.apk
+            file=Dopamine-3.0.3-debug.apk
             test "$("$tools/aapt" dump badging standalone/app-debug.apk | awk -F"'" '/^package:/{print $2}')" = "com.dopomine.film.debug"
             cp standalone/app-debug.apk "$file"
             note="Тестовый APK устанавливается отдельно от основной версии и использует свой каталог избранного и истории."
           fi
           gh release create "$tag" "$file" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Android 3.0.2 · предварительная версия" \
+            --title "Android 3.0.3 · предварительная версия" \
             --notes "На карточке фильма или сериала нажмите «Выбрать раздачу». JacRed покажет варианты с озвучками и сидами. $note"

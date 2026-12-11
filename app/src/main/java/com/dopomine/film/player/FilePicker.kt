@@ -14,8 +14,8 @@ import com.dopomine.film.torrent.TorrentFile
 
 @Composable
 fun FilePicker(files: List<TorrentFile>, mappings: List<EpisodeMapping>, series: Boolean, last: Pair<Int,Int>?,
-               onPick: (TorrentFile, Pair<Int,Int>?) -> Unit, onDismiss: () -> Unit) {
-    fun numbers(f: TorrentFile) = mappings.firstOrNull { it.fileIndex == f.index }?.let { it.season to it.episode } ?: f.episode()
+               numbersOf: (TorrentFile) -> Pair<Int,Int>?, onPick: (TorrentFile, Pair<Int,Int>?) -> Unit, onDismiss: () -> Unit) {
+    fun numbers(f: TorrentFile) = mappings.firstOrNull { it.fileIndex == f.index }?.let { it.season to it.episode } ?: numbersOf(f) ?: f.episode()
     val previous = files.firstOrNull { last != null && numbers(it) == last }
     var index by rememberSaveable { mutableIntStateOf(previous?.index ?: files.first().index) }
     val selected = files.firstOrNull { it.index == index } ?: files.first()

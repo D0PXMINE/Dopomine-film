@@ -11,11 +11,11 @@
 Установщики собирает GitHub Actions (workflow **Desktop**) и выкладывает в релиз
 [`desktop`](https://github.com/D0PXMINE/Dopomine-film/releases/tag/desktop):
 
-- **Windows** — [`Dopamine-Setup-2.0.0.exe`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-Setup-2.0.0.exe) (установщик) или
-  [`Dopamine-2.0.0-portable.exe`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.0-portable.exe) (без установки, просто запустить);
-- **Linux** — [`Dopamine-2.0.0.AppImage`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.0.AppImage) или
-  [`Dopamine-2.0.0.deb`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.0.deb);
-- **macOS** — `Dopamine-2.0.0.dmg`: собирается по запросу — Actions → Desktop → Run workflow с галочкой
+- **Windows** — [`Dopamine-Setup-2.0.1.exe`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-Setup-2.0.1.exe) (установщик) или
+  [`Dopamine-2.0.1-portable.exe`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.1-portable.exe) (без установки, просто запустить);
+- **Linux** — [`Dopamine-2.0.1.AppImage`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.1.AppImage) или
+  [`Dopamine-2.0.1.deb`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.1.deb);
+- **macOS** — `Dopamine-2.0.1.dmg`: собирается по запросу — Actions → Desktop → Run workflow с галочкой
   «macOS» (GitHub выделяет машины с macOS не всегда).
 
 Сборки не подписаны сертификатом: Windows SmartScreen покажет «Неизвестный издатель» —
@@ -28,6 +28,7 @@
 
 **2.0.0** — как Android 3.0: видео идёт из торрент-раздач, а не со страниц плееров сайтов
 (их поиск, перехват потока и блокировка рекламы убраны вместе с hls.js и dash.js).
+**2.0.1** — как Android 3.0.3: сериалы и аниме включаются сразу, без выбора файла.
 
 ## Что умеет
 
@@ -43,10 +44,12 @@
   плееру сейчас, держит на диске не больше буфера из настроек (128 МиБ — 2 ГиБ, но не больше
   свободного места), а после закрытия плеера удаляет буфер. Скорость, сиды и пиры — внизу плеера
   и на странице фильма, там же «Остановить»;
-- **файлы и серии**: в раздаче с несколькими видео окно «Файл для просмотра» предлагает файл,
-  сезон и серию по имени (`S01E02`, `1x02`, `Title - 05`, папки `Season 2`/`Сезон 2`); выбранное
-  запоминается, так что «Серии» в плеере, «Следующая серия», позиции и автопропуск работают по
-  настоящим номерам серий;
+- **сериалы и аниме** включаются сразу: ещё не начатый — с 1 серии 1 сезона, начатый — с серии,
+  на которой остановились, и с того же места (после досмотренной — со следующей). Номера серий
+  берутся из имён (`S01E02`, `1x02`, `Title - 05`, `01. Пилот`, `Серия 5`, `E05`, папки
+  `Season_01`/`Сезон 2`), файлы без номеров идут по порядку имён, сэмплы пропускаются. Другая серия —
+  кнопка «Серии» в плеере; «Файлы» открывает окно, где файлу можно задать сезон и серию вручную.
+  В раздаче фильма с несколькими видео это окно предлагает выбрать файл;
 - плеер: озвучки из файла (дорожки MKV/MP4 с названиями), субтитры из раздачи (SRT, VTT, ASS/SSA,
   в UTF-8, UTF-16 или Windows-1251), скорость, продолжение с места остановки, следующая серия,
   картинка в картинке, полный экран; при обрыве сети поток переподключается сам;
