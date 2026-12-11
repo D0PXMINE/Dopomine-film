@@ -38,13 +38,13 @@ const KNOWN: Record<string, { name: string; files: (env: Env) => string[] }[]> =
 /** Program names looked up in PATH, after the fixed places. */
 const IN_PATH: Record<string, string> = { mpv: "mpv", VLC: "vlc", Celluloid: "celluloid" };
 
-function inPath(program: string, env: Env, platform: NodeJS.Platform): string | null {
+function inPath(program: string, env: Env, platform: NodeJS.Platform, exists: (file: string) => boolean): string | null {
   const sep = platform == "win32" ? ";" : ":";
   const names = platform == "win32" ? [program + ".exe"] : [program];
   for (const dir of (env.PATH ?? env.Path ?? "").split(sep).filter(Boolean)) {
     for (const n of names) {
       const file = (platform == "win32" ? path.win32 : path.posix).join(dir, n);
-      if (fs.existsSync(file)) return file;
+      if (exists(file)) return file;
     }
   }
   return null;
@@ -52,7 +52,7 @@ function inPath(program: string, env: Env, platform: NodeJS.Platform): string | 
 
 export function findPlayer(platform: NodeJS.Platform = process.platform, env: Env = process.env, exists = fs.existsSync): ExternalPlayer | null {
   for (const p of KNOWN[platform] ?? KNOWN.linux) {
-    const file = p.files(env).find(f => exists(f)) ?? (IN_PATH[p.name] ? inPath(IN_PATH[p.name], env, platform) : null);
+    const file = p.files(env).find(f => exists(f)) ?? (IN_PATH[p.name] ? inPath(IN_PATH[p.name], env, platform, exists) : null);
     if (file) return { name: p.name, path: file };
   }
   return null;

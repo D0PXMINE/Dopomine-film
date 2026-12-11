@@ -45,6 +45,11 @@ interface MediaTracks {
 
 /** Torrent pieces can stall for a while: the engine ends such a response and the video asks again. */
 const RETRIES = 12;
+/**
+ * A response cut while Chromium still reads the file's header reads as "format not supported":
+ * the file is asked again this many times before it is called unsupported.
+ */
+const HEADER_RETRIES = 2;
 
 /**
  * The video element playing one file of the torrent from the engine's local address: voice-overs of
@@ -54,6 +59,7 @@ const RETRIES = 12;
 export class Engine {
   private stream: Stream | null = null;
   private retries = 0;
+  private headerRetries = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private progressAt = 0;
   /** Subtitle file index -> its WebVTT as a blob URL, loaded once picked. */
@@ -82,6 +88,7 @@ export class Engine {
     this.destroy();
     this.stream = stream;
     this.retries = 0;
+    this.headerRetries = 0;
     this.text = OFF;
     this.open(startSec, autoplay);
   }
@@ -100,12 +107,16 @@ export class Engine {
       if (autoplay) void video.play().catch(() => {});
       this.onChange();
     }, { once: true });
+    let header = true;
+    video.addEventListener("loadedmetadata", () => (header = false), { once: true });
     video.onerror = () => {
       const code = video.error?.code;
-      if (code == MediaError.MEDIA_ERR_NETWORK && this.retries < RETRIES) {
+      const again = code == MediaError.MEDIA_ERR_NETWORK ? this.retries < RETRIES : header && this.headerRetries < HEADER_RETRIES;
+      if (again) {
         // the engine gave up on a stalled read: ask again from the same place
-        this.retries++;
-        const at = video.currentTime;
+        if (code == MediaError.MEDIA_ERR_NETWORK) this.retries++;
+        else this.headerRetries++;
+        const at = header ? startSec : video.currentTime;
         const playing = !video.paused || autoplay;
         this.retryTimer = setTimeout(() => this.open(at, playing), 2000);
         return;

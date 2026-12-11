@@ -1,8 +1,5 @@
 // Pure logic shared with the Android app: run with `npm test` (bundled by esbuild, run by node --test).
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { test } from "node:test";
 import { merge, valid, inSegment, skipRequest } from "../src/shared/segments";
 import type { Movie, Segment } from "../src/shared/types";
@@ -188,8 +185,11 @@ test("magnets: a valid hash is required, trackers and case do not matter", () =>
   assert.ok(!validMagnet("magnet:?xt=urn:btih:123"));
   assert.ok(!validMagnet(`https://example.com/?xt=urn:btih:${HASH}`));
   assert.ok(!validMagnet(`magnet:?xt=urn:btih:${HASH}&dn=${"x".repeat(17000)}`));
-  assert.equal(infoHash(`magnet:?xt=urn:btih:${HASH.toUpperCase()}&tr=udp://a`), `urn:btih:${HASH}`);
-  assert.equal(infoHash(`magnet:?tr=udp://b&xt=urn%3Abtih%3A${HASH}`), `urn:btih:${HASH}`);
+  assert.equal(infoHash(`magnet:?xt=urn:btih:${HASH.toUpperCase()}&tr=udp://a`), HASH);
+  assert.equal(infoHash(`magnet:?tr=udp://b&xt=urn%3Abtih%3A${HASH}`), HASH);
+  // the base32 form of a hash is the same release
+  assert.equal(infoHash("magnet:?xt=urn:btih:WRN7ZT6NKMA6SSXYKAFRUGDDIFJUNKI2"), "b45bfccfcd5301e94af8500b1a1863415346a91a");
+  assert.equal(infoHash("magnet:?xt=urn:btih:short"), null);
 });
 
 test("JacRed: seeded first, then Russian, then by seeds; one row per hash", () => {
@@ -271,10 +271,8 @@ test("external player: found where it is installed, given the title", () => {
   assert.deepEqual(findPlayer("win32", env, f => f == vlc), { name: "VLC", path: vlc });
   assert.equal(findPlayer("win32", env, () => false), null);
   assert.deepEqual(findPlayer("darwin", {}, f => f == "/Applications/IINA.app"), { name: "IINA", path: "/Applications/IINA.app" });
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dpm-player-"));
-  fs.writeFileSync(path.join(dir, "mpv"), "");
-  assert.deepEqual(findPlayer("linux", { PATH: `/nonexistent:${dir}` }), { name: "mpv", path: path.join(dir, "mpv") });
-  fs.rmSync(dir, { recursive: true });
+  assert.deepEqual(findPlayer("linux", { PATH: "/nonexistent:/opt/bin" }, f => f == "/opt/bin/mpv"), { name: "mpv", path: "/opt/bin/mpv" });
+  assert.deepEqual(findPlayer("win32", { PATH: "C:\\bin;D:\\Tools" }, f => f == "D:\\Tools\\mpv.exe"), { name: "mpv", path: "D:\\Tools\\mpv.exe" });
   assert.equal(playerName("C:\\Tools\\mpc-hc64.exe"), "MPC-HC");
   assert.equal(playerName("/usr/bin/celluloid"), "Celluloid");
   const url = "http://127.0.0.1:5/x/0/stream.mkv";

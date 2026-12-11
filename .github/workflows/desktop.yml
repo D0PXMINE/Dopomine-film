@@ -1,11 +1,13 @@
 name: Desktop
 
-# Builds the desktop app on each OS and attaches the installers to the "desktop" release
-# (a release, not build artifacts: those have a storage quota).
+# Builds the desktop app on each OS. On the default branch the installers are attached to the
+# "desktop" release (a release, not build artifacts: those have a storage quota); other branches
+# only build and test, so work in progress never replaces what people download.
 on:
   push:
     paths:
       - "desktop/**"
+      - "engine/**"
       - "app/src/main/assets/**"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
@@ -45,6 +47,12 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
+      # the torrent engine (engine/) is built by `npm run build` for the runner's system
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: engine/go.sum
+
       - run: npm ci
       - run: npm run build
       - run: npm test
@@ -56,6 +64,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
       - name: Attach to the "desktop" release
+        if: github.ref_name == github.event.repository.default_branch
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

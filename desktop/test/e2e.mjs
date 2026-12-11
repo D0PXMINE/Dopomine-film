@@ -40,6 +40,8 @@ function makeMedia() {
   for (const n of [1, 2]) ff(...src(12, 300 + n * 100), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "25", "-c:a", "aac", path.join(media, "Show.S01", `Show.S01E0${n}.mkv`));
   fs.mkdirSync(path.join(media, "Silent"), { recursive: true });
   ff(...src(20, 440), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "ac3", path.join(media, "Silent", "Silent.2019.mkv"));
+  fs.mkdirSync(path.join(media, "Old"), { recursive: true });
+  ff(...src(10, 440), "-c:v", "mpeg4", "-c:a", "libmp3lame", path.join(media, "Old", "Old.2005.avi"));
 }
 
 /** Seeds a file or folder on 127.0.0.1 with engine/tools/seed; resolves to its magnet. */
@@ -145,7 +147,7 @@ try {
 
 async function torrentChecks() {
   makeMedia();
-  const [film, show, silent] = [await seed(path.join(media, "Film.2020")), await seed(path.join(media, "Show.S01")), await seed(path.join(media, "Silent"))];
+  const [film, show, silent, old] = [await seed(path.join(media, "Film.2020")), await seed(path.join(media, "Show.S01")), await seed(path.join(media, "Silent")), await seed(path.join(media, "Old"))];
   const phase = () => page.evaluate(() => document.querySelector(".player")?.dataset.phase ?? null);
   const time = () => page.evaluate(() => document.querySelector(".player-video")?.currentTime ?? 0);
   const waitFor = async (what, ok, ms = 60_000) => {
@@ -217,7 +219,8 @@ async function torrentChecks() {
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   check("closing the player ends the session and its buffer", await waitFor("the buffer to go", async () => sessions().length == 0, 15_000), sessions().join(", "));
-  const saved = await page.evaluate(() => window.dpm.library.position(301, "movie"));
+  // (a 40 s video counts as watched to the end, so the history shows the position rather than resume)
+  const saved = await page.evaluate(async () => (await window.dpm.library.history()).find(h => h.movie.id == 301)?.positionSec ?? null);
   check("position saved for the film", saved != null && saved > 0, String(saved));
 
   // 2) a show: the file picker with the episode numbers, then the next episode on its own
@@ -246,10 +249,20 @@ async function torrentChecks() {
   await page.evaluate(m => window.dpm.torrent.attach(326, m), silent);
   await page.evaluate(() => window.dpm.settings.set({ playerPath: "" }));
   await page.evaluate(() => window.__dpmTestPlay?.(326));
-  const warned = await waitFor("the no-sound notice", async () => (await page.locator(".player-toast.warn").count()) > 0, 60_000);
-  check("file without supported sound is recognised", warned, (await page.locator(".player-toast.warn").textContent().catch(() => "")) ?? "");
+  const warned = await waitFor("the no-sound notice", async () => (await page.locator(".player-toast.warn").count()) > 0 || (await phase()) == "error", 60_000);
+  const notice = await page.locator(".player-toast.warn, .player-state-status").first().textContent().catch(() => "");
+  check("file without supported sound is recognised", warned && (await phase()) == "playing", `${await phase()}: ${notice}`);
   await shot("15_player_no_sound");
   await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+
+  // 4) a format Chromium cannot open at all (AVI, MPEG-4 Part 2): said so, with the external player offered
+  await page.evaluate(m => window.dpm.torrent.attach(4374, m), old);
+  await page.evaluate(() => window.__dpmTestPlay?.(4374));
+  await waitFor("the error", async () => (await phase()) == "error", 60_000);
+  const message = (await page.locator(".player-state-status").first().textContent().catch(() => "")) ?? "";
+  check("unsupported format: the external player is offered", message.includes("не поддерживает формат") && (await page.locator(".player-state .btn", { hasText: "Открыть во внешнем" }).count()) == 1, message);
+  await shot("16_player_unsupported");
   await page.keyboard.press("Escape");
   check("no session left", await waitFor("the buffer to go", async () => sessions().length == 0, 15_000), sessions().join(", "));
 }

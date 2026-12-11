@@ -35,13 +35,21 @@ object Magnets {
             }
     }.getOrDefault(false)
 
-    /** The info hash, lowercased: the same release listed with other trackers or names is one row. */
+    /** The info hash in hex, lowercased: the same release listed with other trackers, names or a
+     *  base32 hash is one row. A v2 (btmh) magnet gives its multihash. */
     fun infoHash(text: String): String? = runCatching {
         URI(text).rawSchemeSpecificPart.removePrefix("?").split('&').firstNotNullOfOrNull {
             if (!it.substringBefore('=').equals("xt", true)) null
             else URLDecoder.decode(it.substringAfter('=', ""), "UTF-8").takeIf { hash.matches(it) }?.lowercase()
+        }?.let { urn ->
+            val value = urn.substringAfterLast(':')
+            if (urn.startsWith("urn:btmh:") || value.length == 40) value
+            else value.map { BASE32.indexOf(it).toString(2).padStart(5, '0') }.joinToString("")
+                .chunked(4).joinToString("") { it.toInt(2).toString(16) }
         }
     }.getOrNull()
+
+    private const val BASE32 = "abcdefghijklmnopqrstuvwxyz234567"
 }
 
 private val seasonEpisode = Regex("(?i)(?:s(\\d{1,3})[ ._-]*e(\\d{1,4})|(?<!\\d)(\\d{1,2})x(\\d{1,3})(?!\\d))")

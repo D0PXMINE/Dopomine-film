@@ -46,5 +46,7 @@ class TorrentLayerTest {
         assertEquals("a".repeat(40), Magnets.infoHash("magnet:?xt=urn:btih:$hash&tr=udp%3A%2F%2Fone"))
         assertEquals(Magnets.infoHash("magnet:?dn=x&xt=urn%3Abtih%3A$hash"), Magnets.infoHash("magnet:?xt=urn:btih:$hash"))
         assertNull(Magnets.infoHash("magnet:?xt=urn:btih:short"))
+        // the base32 form of a hash is the same release
+        assertEquals("b45bfccfcd5301e94af8500b1a1863415346a91a", Magnets.infoHash("magnet:?xt=urn:btih:WRN7ZT6NKMA6SSXYKAFRUGDDIFJUNKI2"))
     }
 }

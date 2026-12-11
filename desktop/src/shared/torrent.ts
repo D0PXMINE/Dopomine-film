@@ -72,7 +72,19 @@ function xtValues(text: string): string[] {
 export const validMagnet = (text: string) => text.length <= 16384 && xtValues(text).some(v => HASH.test(v));
 
 /** The info hash, lowercased: the same release listed with other trackers or names is one row. */
-export const infoHash = (text: string) => xtValues(text).find(v => HASH.test(v))?.toLowerCase() ?? null;
+const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
+
+/** The info hash in hex, lowercased: the same release listed with other trackers, names or a
+ *  base32 hash is one row. A v2 (btmh) magnet gives its multihash. */
+export function infoHash(text: string): string | null {
+  const urn = xtValues(text).find(v => HASH.test(v))?.toLowerCase();
+  if (!urn) return null;
+  const value = urn.slice("urn:btih:".length);
+  if (urn.startsWith("urn:btmh:") || value.length == 40) return value;
+  let bits = "";
+  for (const c of value) bits += BASE32.indexOf(c).toString(2).padStart(5, "0");
+  return bits.match(/.{4}/g)!.map(b => parseInt(b, 2).toString(16)).join("");
+}
 
 // ---- files ---------------------------------------------------------------------------------------
 

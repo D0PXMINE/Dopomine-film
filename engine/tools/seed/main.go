@@ -1,7 +1,8 @@
 // Command seed shares a file or a folder on 127.0.0.1 for end-to-end tests of the apps.
-// It prints one magnet line that names the local peer (x.pe), then seeds until stdin closes.
+// It prints one magnet line that names the local peer (x.pe), then seeds until stdin closes;
+// given a third argument, it also writes the .torrent file there.
 //
-//	go run -tags disable_libutp,nosqlite ./tools/seed <file or folder> [piece KiB]
+//	go run -tags disable_libutp,nosqlite ./tools/seed <file or folder> [piece KiB] [torrent out]
 package main
 
 import (
