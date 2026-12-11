@@ -55,7 +55,8 @@ internal fun parseReleases(body: String): List<Release> {
         )
         Release(title, magnet, details.joinToString(" · "), seeds, langs.any { it.equals("rus", true) || it.equals("ru", true) })
     }.sortedWith(compareByDescending<Release> { it.seeds > 0 }.thenByDescending { it.russian }.thenByDescending { it.seeds })
-        .distinctBy { it.magnet }
+        // Trackers list one release under different magnets (other trackers, names): keep the best-ranked row.
+        .distinctBy { Magnets.infoHash(it.magnet) ?: it.magnet }
 }
 
 @Composable

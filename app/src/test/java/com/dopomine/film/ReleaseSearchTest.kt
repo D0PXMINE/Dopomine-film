@@ -34,5 +34,11 @@ class ReleaseSearchTest {
         assertEquals(listOf("RU", "EN"), rows.map { it.title })
         assertTrue(rows.first().description.contains("Дубляж"))
         assertTrue(parseReleases("""{"Results":[]}""").isEmpty())
+        // one release from two trackers is one row, the better-seeded one
+        val c = "magnet:?xt=urn:btih:" + "c".repeat(40)
+        val same = parseReleases("""{"Results":[
+          {"Title":"Few","MagnetUri":"$c&tr=udp%3A%2F%2Fa","Seeders":1},
+          {"Title":"Many","MagnetUri":"$c&tr=udp%3A%2F%2Fb","Seeders":40}]}""")
+        assertEquals(listOf("Many"), same.map { it.title })
     }
 }

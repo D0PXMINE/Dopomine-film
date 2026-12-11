@@ -67,10 +67,89 @@ type streamServer struct {
 	waiting atomic.Int32
 	stalled atomic.Bool
 }
-type timedReader struct {
-	torrent.Reader
+
+// stream reads one HTTP response from a torrent file.
+//
+// anacrolix/torrent v1.59 can leave a wanted chunk unrequested for good: a reader that closes
+// cancels its requests, the peer answers the cancel with a reject, and the request update caused
+// by a reject adds no requests (the periodic update timer is disabled upstream). With a single
+// peer nothing else ever asks for that chunk again, so playback hangs after a seek. When no bytes
+// arrive for stallNudge the reader is recreated at the same position: its pieces leave and rejoin
+// the pending set, which makes the connection compute its requests again.
+type stream struct {
+	file  *torrent.File
+	rd    torrent.Reader
+	pos   int64
+	ahead int64
 	ctx   context.Context
 	owner *streamServer
+}
+
+const (
+	stallNudge = 3 * time.Second
+	stallLimit = 20 * time.Second
+	// The peer writer in anacrolix/torrent v1.59 can miss the wake-up that asks it to send new
+	// requests (tickleWriter fires between fillWriteBuffer and the next writeCond.Signaled), and
+	// later wake-ups are dropped while that request update is pending. It then sleeps until the
+	// keep-alive timer, a minute by default, longer than any player waits. A short keep-alive
+	// bounds that pause; a keep-alive costs four bytes and is only sent on an idle connection.
+	keepAlive = 2 * time.Second
+)
+
+func newStream(ctx context.Context, f *torrent.File, ahead int64, owner *streamServer) *stream {
+	s := &stream{file: f, ahead: ahead, ctx: ctx, owner: owner}
+	s.open()
+	return s
+}
+
+func (s *stream) open() {
+	s.rd = s.file.NewReader()
+	ahead := s.ahead
+	// A container probe may immediately seek to the tail. Grow the window
+	// only once the decoder actually reads contiguous bytes.
+	s.rd.SetReadaheadFunc(func(pos torrent.ReadaheadContext) int64 {
+		return min(ahead, max(1, pos.CurrentPos-pos.ContiguousReadStartPos))
+	})
+}
+
+func (s *stream) Close() error { return s.rd.Close() }
+
+func (s *stream) Seek(off int64, whence int) (int64, error) {
+	p, err := s.rd.Seek(off, whence)
+	if err == nil {
+		s.pos = p
+	}
+	return p, err
+}
+
+func (s *stream) Read(p []byte) (int, error) {
+	s.owner.waiting.Add(1)
+	defer s.owner.waiting.Add(-1)
+	start := time.Now()
+	for {
+		ctx, cancel := context.WithTimeout(s.ctx, stallNudge)
+		s.rd.SetContext(ctx)
+		n, err := s.rd.Read(p)
+		cancel()
+		if n > 0 {
+			s.pos += int64(n)
+			s.owner.last.Store(time.Now().Unix())
+			s.owner.stalled.Store(false)
+			return n, err
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || s.ctx.Err() != nil {
+			return n, err
+		}
+		if time.Since(start) >= stallLimit {
+			s.owner.stalled.Store(true)
+			return n, err
+		}
+		_ = s.rd.Close()
+		s.open()
+		if _, err = s.rd.Seek(s.pos, io.SeekStart); err != nil {
+			return 0, err
+		}
+	}
 }
 
 // Let Media3 finish opening its seek before waiting for the first piece.
@@ -84,22 +163,6 @@ func (w streamResponse) WriteHeader(code int) {
 	}
 }
 
-func (r timedReader) Read(p []byte) (int, error) {
-	ctx, cancel := context.WithTimeout(r.ctx, 20*time.Second)
-	defer cancel()
-	r.Reader.SetContext(ctx)
-	r.owner.waiting.Add(1)
-	defer r.owner.waiting.Add(-1)
-	n, err := r.Reader.Read(p)
-	if n > 0 {
-		r.owner.last.Store(time.Now().Unix())
-		r.owner.stalled.Store(false)
-	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		r.owner.stalled.Store(true)
-	}
-	return n, err
-}
 func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" && r.Method != "HEAD" {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -116,8 +179,6 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.clients.Add(1)
 	defer s.clients.Add(-1)
 	s.last.Store(time.Now().Unix())
-	rd := f.NewReader()
-	defer rd.Close()
 	ext := path.Ext(f.Path())
 	if r.Method == "GET" && s.cache != nil {
 		switch strings.ToLower(ext) {
@@ -129,19 +190,15 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.cache != nil {
 		window = s.cache.window.Load()
 	}
-	maxAhead := min(window/8, max(1, f.Length()/8), 16<<20)
-	// A container probe may immediately seek to the tail. Grow the window
-	// only once the decoder actually reads contiguous bytes.
-	rd.SetReadaheadFunc(func(pos torrent.ReadaheadContext) int64 {
-		return min(maxAhead, max(1, pos.CurrentPos-pos.ContiguousReadStartPos))
-	})
+	rd := newStream(r.Context(), f, min(window/8, max(1, f.Length()/8), 16<<20), s)
+	defer rd.Close()
 	typ := mime.TypeByExtension(ext)
 	if typ == "" {
 		typ = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", typ)
 	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(streamResponse{w}, r, f.Path(), time.Time{}, timedReader{rd, r.Context(), s})
+	http.ServeContent(streamResponse{w}, r, f.Path(), time.Time{}, rd)
 }
 
 func run(ctx context.Context, o options) error {
@@ -163,6 +220,7 @@ func run(ctx context.Context, o options) error {
 	cfg.DisableWebtorrent = true
 	cfg.DisableWebseeds = true
 	cfg.MaxUnverifiedBytes = o.Limit / 4
+	cfg.KeepAliveTimeout = keepAlive
 	if o.Upload > 0 {
 		cfg.UploadRateLimiter = rate.NewLimiter(rate.Limit(o.Upload), max(64<<10, int(o.Upload/4)))
 	}

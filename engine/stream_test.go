@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,6 +36,7 @@ func localClient(t *testing.T, dir string, store storage.ClientImpl) *torrent.Cl
 	cfg.NoDefaultPortForwarding = true
 	cfg.DisableUTP = true
 	cfg.DisableWebtorrent = true
+	cfg.KeepAliveTimeout = keepAlive
 	c, e := torrent.NewClient(cfg)
 	if e != nil {
 		t.Fatal(e)
@@ -136,6 +138,10 @@ func TestLocalSwarmRangeAndEviction(t *testing.T) {
 		var size int64
 		for _, entry := range entries {
 			fi, e := entry.Info()
+			if errors.Is(e, fs.ErrNotExist) {
+				// Evicted by a readahead request after the directory was listed.
+				continue
+			}
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -225,5 +231,87 @@ func TestMagnet(t *testing.T) {
 	}
 	if _, e := parseSource(options{Magnet: "magnet:?xt=urn:btih:0123456789012345678901234567890123456789"}); e != nil {
 		t.Fatal(e)
+	}
+}
+
+// Seeks leave partly downloaded pieces behind. They must not fill the buffer for good, and a piece
+// that lost data to an eviction must fail its hash check as a storage error, not with zeros that
+// would get the peer banned.
+func TestAbandonedPiecesAreEvicted(t *testing.T) {
+	const piece = 16384
+	dir := t.TempDir()
+	c := newCache(dir, 4*piece)
+	now := time.Unix(1000, 0)
+	c.now = func() time.Time { return now }
+	write := func(i int, off, n int64) error {
+		_, err := cachedPiece{c, i, piece}.WriteAt(make([]byte, n), off)
+		return err
+	}
+	for i := 0; i < 3; i++ {
+		now = now.Add(time.Second)
+		if err := write(i, 0, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = now.Add(time.Second)
+	verified := cachedPiece{c, 3, piece}
+	if err := write(3, 0, piece); err != nil {
+		t.Fatal(err)
+	}
+	if err := verified.MarkComplete(); err != nil {
+		t.Fatal(err)
+	}
+	// Pieces that are still downloading stay; the verified one goes.
+	if err := write(4, 0, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, evicted := c.snapshot(); !evicted[3] || len(evicted) != 1 {
+		t.Fatalf("evicted %v", evicted)
+	}
+	if err := write(5, 0, 100); err == nil {
+		t.Fatal("evicted a piece that is still downloading")
+	}
+	<-c.failures
+	// After a seek the first three stop receiving data. The oldest goes first.
+	now = now.Add(time.Minute)
+	if err := write(5, 0, 100); err != nil {
+		t.Fatal(err)
+	}
+	lost := cachedPiece{c, 0, piece}
+	if _, err := lost.ReadAt(make([]byte, 10), 0); !errors.Is(err, errPieceLost) {
+		t.Fatalf("read of a lost piece: %v", err)
+	}
+	if lost.Completion().Complete {
+		t.Fatal("lost piece complete")
+	}
+	// The reader comes back: anacrolix sends only the chunks it still thinks are missing.
+	if err := write(0, 100, piece-100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.CopyN(io.Discard, io.NewSectionReader(lost, 0, piece), piece); err == nil {
+		t.Fatal("hash check read a piece with missing data")
+	}
+	// The failed check makes anacrolix fetch the whole piece again.
+	if err := lost.MarkNotComplete(); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(0, 0, piece); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lost.ReadAt(make([]byte, piece), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := lost.MarkComplete(); err != nil || !lost.Completion().Complete {
+		t.Fatalf("rewritten piece: %v", err)
+	}
+	var size int64
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if fi, err := entry.Info(); err == nil {
+			size += fi.Size()
+		}
+	}
+	if used, _ := c.snapshot(); used > 4*piece || size > 4*piece {
+		t.Fatalf("used %d, on disk %d", used, size)
 	}
 }

@@ -147,17 +147,32 @@ class PlayerActivity : ComponentActivity(), PlayerControls {
     private var external = false
     private var lastEpisode: Pair<Int, Int>? = null
     private var currentStream: Stream? = null
+    /** The release this player was started with: picking another one on the title's card restarts it. */
+    private var currentSource: String? = null
     private var openedAt = 0L
     private var legacyResume = false
     private var resolveJob: Job? = null
     private val externalLaunch = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (external && android.os.SystemClock.elapsedRealtime() - openedAt > 1500) finish()
     }
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    /** Android 13+ hides the service notification, and its «Остановить» button, until the app may post
+     * notifications. Asked once, before the first torrent session. */
+    private fun askForNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences("permissions", MODE_PRIVATE)
+        if (prefs.getBoolean("notifications_asked", false)) return
+        prefs.edit().putBoolean("notifications_asked", true).apply()
+        notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
 
     private fun begin() {
         resolveJob?.cancel()
         if (sessionKey.isNotEmpty()) TorrentService.stop(this, sessionKey)
         sessionKey = ""
+        currentSource = null
         session.mode = Mode.RESOLVING
         session.error = null
         external = false
@@ -174,6 +189,9 @@ class PlayerActivity : ComponentActivity(), PlayerControls {
             session.introMark = container.settings.introMark(movie.id)
             val dao = container.database.torrents()
             val source = dao.source(movie.id) ?: run { showSource = true; return@launch }
+            showSource = false
+            currentSource = source.source
+            askForNotifications()
             mappings = dao.episodes(movie.id)
             lastEpisode = container.library.lastEpisode(movie.id)
             sessionKey = TorrentService.start(this@PlayerActivity, movie.id, source.source)
@@ -291,7 +309,7 @@ class PlayerActivity : ComponentActivity(), PlayerControls {
                 // the player is always dark, whatever the app theme
                 DopomineTheme(ThemeMode.DARK) {
                     if (showSource) SourceDialog(movie, onSaved = { showSource = false; begin() }, onDismiss = { finish() })
-                    if (showFiles) FilePicker(files.filter { it.video }, mappings, movie.type.isSeries, lastEpisode,
+                    if (showFiles && files.any { it.video }) FilePicker(files.filter { it.video }, mappings, movie.type.isSeries, lastEpisode,
                         onPick = ::selectFile, onDismiss = { showFiles = false; if (currentStream == null) finish() })
                     PlayerScreen(session, native.state, this@PlayerActivity, gesturesEnabled = appSettings?.gestures ?: true)
                 }
@@ -318,7 +336,17 @@ class PlayerActivity : ComponentActivity(), PlayerControls {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val next = intent.toMovie() ?: return
-        if (next.id == movie.id) return
+        if (next.id == movie.id) {
+            // A release picked on this title's card while the player stays open (in PiP, say) was ignored.
+            lifecycleScope.launch {
+                val source = container.database.torrents().source(movie.id)?.source
+                if (source != null && source != currentSource) {
+                    saveProgress()
+                    begin()
+                }
+            }
+            return
+        }
         saveProgress()
         movie = next
         session.title = movie.title

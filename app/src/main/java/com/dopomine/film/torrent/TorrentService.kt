@@ -26,8 +26,11 @@ class TorrentService : Service() {
         private const val CHANNEL = "torrent_playback"
         private const val STOP = "stop"
         private const val EXTERNAL = "external"
+        /** The session asked for last. Commands for any other key are stale: that session has already been replaced or has ended. */
+        @Volatile private var requested = ""
         fun start(context: Context, movie: Int, source: String): String {
             val key = UUID.randomUUID().toString()
+            requested = key
             ContextCompat.startForegroundService(context, Intent(context, TorrentService::class.java)
                 .putExtra("key", key).putExtra("movie", movie).putExtra("source", source))
             return key
@@ -35,7 +38,12 @@ class TorrentService : Service() {
         fun stop(context: Context, key: String) = command(context, key, STOP)
         fun external(context: Context, key: String) = command(context, key, EXTERNAL)
         private fun command(context: Context, key: String, action: String) {
-            if (key.isNotEmpty()) context.startService(Intent(context, TorrentService::class.java).setAction(action).putExtra("key", key))
+            // Starting the service just to stop a finished session would create it for nothing, and
+            // Android 8+ refuses background service starts: closing the player from PiP after an error crashed.
+            if (key.isEmpty() || key != requested) return
+            try {
+                context.startService(Intent(context, TorrentService::class.java).setAction(action).putExtra("key", key))
+            } catch (_: IllegalStateException) {}
         }
     }
 
@@ -54,14 +62,24 @@ class TorrentService : Service() {
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var active: Session? = null
+    /** stopSelf(lastStartId) leaves the service running when a newer start is already queued. Plain
+     * stopSelf() dropped that start, and Android then crashes the app for a startForegroundService()
+     * that never reached startForeground(). */
+    private var lastStartId = 0
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val key = intent?.getStringExtra("key") ?: return START_NOT_STICKY
+        lastStartId = startId
+        val key = intent?.getStringExtra("key")
+        if (intent == null || key == null) {
+            if (active == null) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (intent.action != null) {
             if (active?.key == key) when (intent.action) {
-                STOP -> { active?.close(); stopSelf() }
+                // The session's coroutine cleans the buffer up and then stops the service.
+                STOP -> active?.close()
                 EXTERNAL -> active?.externalAt = System.currentTimeMillis()/1000
-            } else if (active == null) stopSelf()
+            } else if (active == null) stopSelf(startId)
             return START_NOT_STICKY
         }
         val session = Session(key)
@@ -83,13 +101,18 @@ class TorrentService : Service() {
             try {
                 dir = TorrentBuffer.open(this@TorrentService)
                 val settings = appContainer.settings.current()
-                check(dir.usableSpace > 8L * 1024 * 1024) { "Недостаточно места для буфера" }
-                val options = JSONObject().put("Dir", dir.absolutePath).put("Limit", settings.bufferMiB * 1024L * 1024L)
+                // A buffer larger than the free space failed mid-film with a write error: fit it to the disk instead.
+                val limit = minOf(settings.bufferMiB * 1024L * 1024L, dir.usableSpace - 64L * 1024 * 1024)
+                check(limit >= 32L * 1024 * 1024) { "Недостаточно места для буфера" }
+                val options = JSONObject().put("Dir", dir.absolutePath).put("Limit", limit)
                     .put("Upload", settings.uploadKiB * 1024L)
                 if (Magnets.valid(source)) options.put("Magnet", source) else {
                     require(source.startsWith("content://")) { "Некорректная magnet-ссылка" }
                     val doc = File(dir, "source.torrent")
-                    contentResolver.openInputStream(Uri.parse(source))?.use { input ->
+                    // Access to the document can be revoked, or the file deleted, after it was attached.
+                    val stream = try { contentResolver.openInputStream(Uri.parse(source)) }
+                        catch (_: SecurityException) { null } catch (_: java.io.FileNotFoundException) { null }
+                    stream?.use { input ->
                         doc.outputStream().use { out ->
                             val buffer = ByteArray(8192)
                             var total = 0
@@ -142,7 +165,8 @@ class TorrentService : Service() {
                             if (it.session == key) TorrentState(key, movie, error = cleanupError?.localizedMessage ?: it.error ?: "Просмотр остановлен") else it
                         }
                         active = null
-                        stopSelf()
+                        if (requested == key) requested = ""
+                        stopSelf(lastStartId)
                     }
                 }
             }

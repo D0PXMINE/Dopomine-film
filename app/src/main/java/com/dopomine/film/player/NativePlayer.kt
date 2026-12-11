@@ -24,6 +24,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import okhttp3.OkHttpClient
 import java.util.Locale
 
@@ -110,7 +111,11 @@ class NativePlayer(context: Context, private val http: OkHttpClient) {
                 MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(sub.url))
                     .setMimeType(sub.subtitleMime).setLabel(sub.name.substringAfterLast('/')).build()
             }).build()
-        val source = DefaultMediaSourceFactory(dataSource).createMediaSource(item)
+        // The local torrent server ends a response after 20 s without pieces. Three retries (the default) gave
+        // up while peers were still being found; with a dozen, a delay of up to 5 s each, the engine gets minutes.
+        val source = DefaultMediaSourceFactory(dataSource)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(RETRIES))
+            .createMediaSource(item)
         exo.setMediaSource(source, startMs.coerceAtLeast(0))
         exo.prepare()
         exo.playWhenReady = autoPlay
@@ -268,5 +273,6 @@ class NativePlayer(context: Context, private val http: OkHttpClient) {
     companion object {
         const val AUTO = "auto"
         const val OFF = "off"
+        private const val RETRIES = 12
     }
 }

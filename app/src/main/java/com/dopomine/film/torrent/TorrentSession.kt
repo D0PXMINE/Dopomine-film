@@ -34,6 +34,35 @@ object Magnets {
                     hash.matches(URLDecoder.decode(it.substringAfter('=', ""), "UTF-8"))
             }
     }.getOrDefault(false)
+
+    /** The info hash, lowercased: the same release listed with other trackers or names is one row. */
+    fun infoHash(text: String): String? = runCatching {
+        URI(text).rawSchemeSpecificPart.removePrefix("?").split('&').firstNotNullOfOrNull {
+            if (!it.substringBefore('=').equals("xt", true)) null
+            else URLDecoder.decode(it.substringAfter('=', ""), "UTF-8").takeIf { hash.matches(it) }?.lowercase()
+        }
+    }.getOrNull()
+}
+
+private val seasonEpisode = Regex("(?i)(?:s(\\d{1,3})[ ._-]*e(\\d{1,4})|(?<!\\d)(\\d{1,2})x(\\d{1,3})(?!\\d))")
+/** "[Group] Title - 05 [1080p].mkv", "Title - 12v2.mkv": episodes numbered within one season, as anime releases do. */
+private val dashEpisode = Regex("\\s[-–]\\s(\\d{1,3})(?:v\\d)?(?=\\s*(?:[\\[(.]|[-–]\\s|$))")
+/** "Title S2/", "Season 3/", "Сезон 2/" in the folders above such a file. */
+private val folderSeason = Regex("(?iu)(?:season|сезон)[ ._-]*(\\d{1,2})(?!\\d)|(?<![a-z0-9])s(\\d{1,2})(?![0-9e])")
+
+/** Season and episode from a path inside a torrent: the file name first, since a pack's folder
+ * ("Show.S01E01-E08/") would give every file the same numbers; then the whole path. */
+fun episodeNumbers(path: String): Pair<Int, Int>? {
+    val base = path.substringAfterLast('/')
+    for (text in listOf(base, path)) {
+        val hit = seasonEpisode.find(text) ?: continue
+        val numbers = hit.groupValues.drop(1).mapNotNull(String::toIntOrNull)
+        return numbers[0] to numbers[1]
+    }
+    val episode = dashEpisode.find(base)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } ?: return null
+    val season = folderSeason.findAll(path.substringBeforeLast('/', "")).lastOrNull()
+        ?.groupValues?.drop(1)?.firstNotNullOfOrNull(String::toIntOrNull)
+    return (season ?: 1) to episode
 }
 
 data class TorrentFile(val index: Int, val name: String, val size: Long, val url: String) {
@@ -46,11 +75,7 @@ data class TorrentFile(val index: Int, val name: String, val size: Long, val url
         "ttml" -> "application/ttml+xml"
         else -> null
     }
-    fun episode(): Pair<Int,Int>? {
-        val hit = Regex("(?i)(?:s(\\d{1,3})[ ._-]*e(\\d{1,4})|(?<!\\d)(\\d{1,2})x(\\d{1,3})(?!\\d))").find(name) ?: return null
-        val numbers = hit.groupValues.drop(1).mapNotNull(String::toIntOrNull)
-        return numbers[0] to numbers[1]
-    }
+    fun episode(): Pair<Int,Int>? = episodeNumbers(name)
 }
 
 data class TorrentState(
