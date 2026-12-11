@@ -549,6 +549,16 @@
   background: rgba(0, 0, 0, 0.55);
 }
 
+/* subtitles move above the controls while they are shown */
+.player-video::-webkit-media-text-track-container {
+  transform: translateY(-96px);
+  transition: transform 0.2s;
+}
+
+.player.idle .player-video::-webkit-media-text-track-container {
+  transform: none;
+}
+
 .player-top,
 .player-bottom {
   position: absolute;
