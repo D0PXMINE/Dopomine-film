@@ -201,6 +201,17 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(streamResponse{w}, r, f.Path(), time.Time{}, rd)
 }
 
+// ipv6 reports whether IPv6 sockets can be opened. anacrolix refuses to start without them
+// ("listen tcp6: address family not supported by protocol") on systems with IPv6 turned off.
+func ipv6() bool {
+	l, err := net.Listen("tcp6", "[::]:0")
+	if err != nil {
+		return false
+	}
+	_ = l.Close()
+	return true
+}
+
 func run(ctx context.Context, o options) error {
 	if o.Limit < 1<<20 || o.Limit > 2<<30 || o.Upload < 0 {
 		return errors.New("Недопустимые настройки буфера")
@@ -221,6 +232,7 @@ func run(ctx context.Context, o options) error {
 	cfg.DisableWebseeds = true
 	cfg.MaxUnverifiedBytes = o.Limit / 4
 	cfg.KeepAliveTimeout = keepAlive
+	cfg.DisableIPv6 = !ipv6()
 	if o.Upload > 0 {
 		cfg.UploadRateLimiter = rate.NewLimiter(rate.Limit(o.Upload), max(64<<10, int(o.Upload/4)))
 	}
