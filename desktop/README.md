@@ -11,9 +11,10 @@
 Установщики собирает GitHub Actions (workflow **Desktop**) и выкладывает в релиз
 [`desktop`](https://github.com/D0PXMINE/Dopomine-film/releases/tag/desktop):
 
-- **Windows** — `Dopamine-Setup-2.0.0.exe` (установщик) или `Dopamine-2.0.0-portable.exe`
-  (без установки, просто запустить);
-- **Linux** — `Dopamine-2.0.0.AppImage` или `.deb`;
+- **Windows** — [`Dopamine-Setup-2.0.0.exe`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-Setup-2.0.0.exe) (установщик) или
+  [`Dopamine-2.0.0-portable.exe`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.0-portable.exe) (без установки, просто запустить);
+- **Linux** — [`Dopamine-2.0.0.AppImage`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.0.AppImage) или
+  [`Dopamine-2.0.0.deb`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.0.deb);
 - **macOS** — `Dopamine-2.0.0.dmg`: собирается по запросу — Actions → Desktop → Run workflow с галочкой
   «macOS» (GitHub выделяет машины с macOS не всегда).
 

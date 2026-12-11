@@ -1,8 +1,9 @@
 name: Desktop
 
 # Builds the desktop app on each OS. On the default branch the installers are attached to the
-# "desktop" release (a release, not build artifacts: those have a storage quota); other branches
-# only build and test, so work in progress never replaces what people download.
+# "desktop" release (a release, not build artifacts: those have a storage quota), and so is a
+# manual run (Run workflow) of any branch; pushes to other branches only build and test, so work
+# in progress never replaces what people download.
 on:
   push:
     paths:
@@ -64,7 +65,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
       - name: Attach to the "desktop" release
-        if: github.ref_name == github.event.repository.default_branch
+        if: github.ref_name == github.event.repository.default_branch || github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

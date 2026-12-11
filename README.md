@@ -8,7 +8,7 @@ Geist и Geist Mono, узоры из точек.
 | --- | --- |
 | Android 3.0.2 · предварительная · Android 7.0+ | [Сборки Android](https://github.com/D0PXMINE/Dopomine-film/actions/workflows/android.yml) · [Все релизы](https://github.com/D0PXMINE/Dopomine-film/releases) |
 | Android 2.4.0 · предыдущая версия | [Скачать APK](release/Dopamine-2.4.0.apk?raw=1) |
-| Для компьютера · 2.0.0 · Windows, Linux, macOS | [Установщики и поддерживаемые системы](desktop/README.md#скачать) |
+| Для компьютера · 2.0.0 · Windows, Linux, macOS | [Windows](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-Setup-2.0.0.exe) · [Linux AppImage](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.0.AppImage) · [Все установщики](https://github.com/D0PXMINE/Dopomine-film/releases/tag/desktop) · [Подробнее](desktop/README.md#скачать) |
 
 **Что исправлено в 3.0.2.** Поток больше не замирает после перемоток, когда доступен один пир: движок раз в две секунды будит соединение и переоткрывает чтение, если данные не идут три секунды. Брошенные недокачанные куски теперь вытесняются из буфера, и он не переполняется. Номера серий берутся из имени файла, а не папки вида `S01E01-E08`, поддержаны имена аниме `Название - 05`. Одна раздача с разных трекеров показывается один раз. Новая раздача, выбранная на карточке, заменяет текущую и при открытом плеере. На Android 13+ приложение просит разрешение на уведомление, чтобы кнопка «Остановить» была видна. Буфер не превышает свободное место на диске.
 
