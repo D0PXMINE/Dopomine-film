@@ -26,7 +26,7 @@ fun SourceDialog(movie: Movie, initial: String = "", onSaved: () -> Unit, onDism
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by rememberSaveable(id, initial) { mutableStateOf(initial) }
-    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var error by rememberSaveable(id, initial) { mutableStateOf<String?>(null) }
     var manual by rememberSaveable(id, initial) { mutableStateOf(initial.isNotEmpty()) }
     var saving by remember(id) { mutableStateOf(false) }
     fun save(source: String) {
