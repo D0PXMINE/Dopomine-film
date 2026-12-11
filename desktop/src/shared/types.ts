@@ -1,4 +1,5 @@
-// Types shared by the main process (data, players) and the window (UI).
+// Types shared by the main process (data, torrents) and the window (UI).
+import type { EpisodeMapping, ReleaseSearch, TorrentState } from "./torrent";
 
 export type ContentType = "FILM" | "SERIES" | "MINI" | "SHOW";
 
@@ -89,21 +90,7 @@ export interface Section {
   query: CatalogQuery;
 }
 
-// ---- players -----------------------------------------------------------------------------------
-
-export type StreamFormat = "HLS" | "DASH" | "PROGRESSIVE";
-
-/** One quality of a source that publishes a separate file per quality (AniLiberty, AnimeVost). */
-export interface Variant {
-  label: string;
-  url: string;
-}
-
-export interface Subtitle {
-  url: string;
-  label: string;
-  language?: string | null;
-}
+// ---- intro skipping ----------------------------------------------------------------------------
 
 export type SegmentKind = "INTRO" | "RECAP" | "CREDITS";
 
@@ -113,85 +100,6 @@ export interface Segment {
   startMs: number;
   endMs: number | null;
   source: string;
-}
-
-/** A direct video stream, plus what it needs to be fetched. */
-export interface Stream {
-  url: string;
-  format: StreamFormat;
-  headers: Record<string, string>;
-  /** Voice-over names for the audio renditions, in playlist order (Collaps puts them in the page). */
-  audioNames: string[];
-  subtitles: Subtitle[];
-  variants: Variant[];
-  /** Intro / credits marks the source itself publishes (AniLiberty does). */
-  segments: Segment[];
-  /** The same video in another form, played if this one fails (Collaps: HLS up to 720p behind DASH up to 1080p). */
-  fallback?: Stream;
-}
-
-export interface Episode {
-  season: number;
-  number: number;
-  title?: string | null;
-  stream: Stream;
-}
-
-export interface Season {
-  number: number;
-  episodes: Episode[];
-  malId?: number | null;
-}
-
-export type Playable =
-  | { kind: "single"; sourceName: string; stream: Stream }
-  | { kind: "series"; sourceName: string; seasons: Season[]; startSeason?: number | null };
-
-/** A player (balancer) the player site offers for a title. */
-export interface SourceInfo {
-  name: string;
-  iframeUrl: string;
-  voices: string[];
-}
-
-/** One way to play the title, as listed in the "Источник" menu. */
-export interface SourceChoice {
-  key: string;
-  title: string;
-  subtitle: string;
-}
-
-export const SOURCE = {
-  ANILIBERTY: "aniliberty",
-  ANIMEVOST: "animevost",
-  COLLAPS: "collaps",
-  SITE: "site",
-  SITE_PLAYER: "site_player",
-} as const;
-
-/** A player page shown over the player area, while the app may still catch its stream. */
-export interface SitePage {
-  /** One player's page; null for the site itself. */
-  embedUrl: string | null;
-  name: string;
-  /** The app still waits for the page's stream (the viewer may press play there). */
-  catching: boolean;
-}
-
-/** What the main process found for a title: the choices and, if it could, something to play. */
-export interface ResolveResult {
-  choices: SourceChoice[];
-  /** Direct sources in the order they are tried: the fallback chain after a playback error. */
-  order: string[];
-  choice: string | null;
-  playable: Playable | null;
-  /** Nothing to play directly: this page is shown instead (catching goes on if it says so). */
-  page?: SitePage | null;
-  /** The season and episode the page showed when its stream was caught. */
-  hint?: EpisodeHint | null;
-  /** The movie with the catalog's IDs filled in (favourites and history keep only a few fields). */
-  movie: Movie;
-  error?: string | null;
 }
 
 /** What an anime is looked up by when the catalog has no MyAnimeList ID for it. */
@@ -221,12 +129,6 @@ export interface SkipRequest {
   seasonSizes?: number[];
 }
 
-/** The season and episode a player page shows (either may be unknown). */
-export interface EpisodeHint {
-  season: number | null;
-  episode: number | null;
-}
-
 // ---- library & settings ------------------------------------------------------------------------
 
 export interface HistoryItem {
@@ -243,8 +145,6 @@ export type ThemeMode = "system" | "light" | "dark";
 export interface Settings {
   theme: ThemeMode;
   animations: boolean;
-  playerHost: string;
-  adBlock: boolean;
   autoResume: boolean;
   autoNext: boolean;
   /** Skip intros and recaps on their own, and go to the next episode at the credits. */
@@ -252,7 +152,17 @@ export interface Settings {
   volume: number;
   muted: boolean;
   catalogCheckedAt: number;
+  /** The most the torrent's pieces take on disk while watching. */
+  bufferMiB: number;
+  /** Upload limit for the pieces in the buffer; 0 is no limit. */
+  uploadKiB: number;
+  /** Open every video in the external player instead of the app's own. */
+  externalPlayer: boolean;
+  /** The external player program; empty: the first of VLC, mpv… found on the computer. */
+  playerPath: string;
 }
+
+export const BUFFER_SIZES = [128, 256, 512, 1024, 2048];
 
 export interface CatalogInfo {
   version: string | null;
@@ -298,26 +208,33 @@ export interface DpmApi {
     setIntroMark(movieId: number, mark: [number, number] | null): Promise<void>;
     onChange(listener: (s: Settings) => void): () => void;
   };
+  torrent: {
+    /** Releases JacRed lists for the title, best first. */
+    releases(movie: Movie): Promise<ReleaseSearch>;
+    /** The title's saved release: a magnet, or "torrent:<file>". */
+    source(movieId: number): Promise<string | null>;
+    /** Saves a magnet as the title's release (a different one forgets the episode numbers). */
+    attach(movieId: number, magnet: string): Promise<void>;
+    /** Asks for a .torrent file and saves it as the title's release; null when none was picked. */
+    attachFile(movieId: number): Promise<string | null>;
+    mappings(movieId: number): Promise<EpisodeMapping[]>;
+    mapEpisode(movieId: number, fileIndex: number, season: number, episode: number): Promise<void>;
+    /** Starts a session for the saved release; returns its key. */
+    start(movieId: number): Promise<string>;
+    stop(key: string): Promise<void>;
+    state(): Promise<TorrentState>;
+    onState(listener: (state: TorrentState) => void): () => void;
+    /** A subtitle file of the running session, as text. */
+    text(url: string): Promise<string>;
+    /** Opens the video in the external player and keeps the session for it; returns the player's name. */
+    openExternal(key: string, url: string, title: string): Promise<string>;
+    /** The external player that would open: the chosen program or the one found. */
+    externalPlayer(): Promise<string | null>;
+    /** Asks for the external player program; null when none was picked. */
+    pickPlayer(): Promise<string | null>;
+  };
   player: {
-    resolve(movie: Movie): Promise<ResolveResult>;
-    choose(movie: Movie, key: string): Promise<ResolveResult>;
-    /** Lets the stream's requests go out with the headers its site expects. */
-    prepare(stream: Stream): Promise<Stream>;
     segments(request: SkipRequest): Promise<Segment[]>;
-    log(): Promise<string[]>;
-    onLog(listener: (line: string) => void): () => void;
-    /** The source menu with the site's full list of players (it may arrive after playback starts). */
-    choices(movie: Movie): Promise<SourceChoice[]>;
-    /** A player page (or the site) over the player area; with page.catching its stream is caught. */
-    showSite(movie: Movie, bounds: { x: number; y: number; width: number; height: number }, page?: SitePage | null): Promise<void>;
-    /** A stream caught from the shown page, to be played by the app's own player. */
-    onCaught(listener: (stream: Stream, name: string, hint: EpisodeHint | null) => void): () => void;
-    hideSite(): Promise<void>;
-    siteBounds(bounds: { x: number; y: number; width: number; height: number }): Promise<void>;
-    siteSeek(seconds: number): Promise<void>;
-    onSiteTime(listener: (t: number, d: number) => void): () => void;
-    /** The season and episode the shown page displays, whenever they change. */
-    onSiteEpisode(listener: (hint: EpisodeHint) => void): () => void;
   };
   app: {
     version(): Promise<string>;

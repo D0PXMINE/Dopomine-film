@@ -1,5 +1,8 @@
 // Pure logic shared with the Android app: run with `npm test` (bundled by esbuild, run by node --test).
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { merge, valid, inSegment, skipRequest } from "../src/shared/segments";
 import type { Movie, Segment } from "../src/shared/types";
@@ -7,10 +10,12 @@ import { stubMovie } from "../src/shared/types";
 import { consensus, parseAniSkip, parseIntroDb, parseTheIntroDb, SkipLookup } from "../src/main/skip";
 import { mapSeason, pickAnime, type AnimeEntry } from "../src/main/animeIds";
 import { HttpError } from "../src/main/net";
-import { balanced, parseCollaps, parseLenient } from "../src/main/resolve/collaps";
-import { base, match, queries, EXACT, PARTIAL, NONE } from "../src/main/resolve/animeTitles";
 import { cleanShikimori, normalize, where } from "../src/main/catalog";
-import { isExcluded } from "../src/main/resolve/playerSite";
+import { parseReleases, releaseQuery } from "../src/main/releases";
+import { command, findPlayer, playerName } from "../src/main/external";
+import { decode } from "../src/main/torrent";
+import type { TorrentFile } from "../src/shared/torrent";
+import { assToVtt, episodeList, episodeNumbers, infoHash, nextEpisode, progressKey, srtToVtt, streamFor, subtitleLabel, validMagnet } from "../src/shared/torrent";
 
 const hour = 3_600_000;
 const seg = (kind: Segment["kind"], startMs: number, endMs: number | null, source = "x"): Segment => ({ kind, startMs, endMs, source });
@@ -126,24 +131,22 @@ test("a caught episode of a show gets the intro its episodes agree on", async ()
   assert.equal(fifth[0]?.source, "TheIntroDB, по соседним сериям");
 });
 
-test("skip request: the page's numbers for a caught stream, the source's own otherwise", () => {
+test("skip request: the file's numbers and the torrent's seasons", () => {
   const show: Movie = { ...stubMovie(1, "Клинок, рассекающий демонов"), type: "SERIES", genres: ["Аниме"], year: 2019, seasons: 4, imdbId: "tt9335498" };
-  const series = { kind: "series" as const, sourceName: "Collaps", seasons: [1, 2].map(n => ({ number: n, episodes: Array.from({ length: n == 1 ? 26 : 18 }, (_, i) => ({ season: n, number: i + 1, title: null, stream: null as never })) })) };
-  const own = skipRequest(show, series, 1_440_000, 2, 10, { season: 5, episode: 1 });
+  const seasons = [{ number: 1, episodes: 26 }, { number: 2, episodes: 18 }];
+  const own = skipRequest(show, seasons, 1_440_000, 2, 10);
   assert.deepEqual([own.season, own.episode, own.seasonIndex, own.seasonSizes, own.anime?.title], [2, 10, 1, [26, 18], "Клинок, рассекающий демонов"]);
-  const caught = skipRequest(show, null, 1_440_000, null, null, { season: 3, episode: 4 });
-  assert.deepEqual([caught.season, caught.episode, caught.series], [3, 4, true]);
-  // several seasons and the page says nothing: no season is assumed
-  assert.equal(skipRequest(show, null, 1_440_000, null, null, null).season, null);
+  // several seasons and a file without numbers: no season is assumed
+  assert.equal(skipRequest(show, [], 1_440_000, null, null).season, null);
   // a single season needs no telling
-  assert.equal(skipRequest({ ...show, seasons: 1 }, null, 1_440_000, null, null, null).season, 1);
-  // sources that skip a season number give no counts to line up with
-  assert.deepEqual(skipRequest(show, { ...series, seasons: [series.seasons[1]] }, 1_440_000, 2, 3, null).seasonSizes, []);
+  assert.equal(skipRequest({ ...show, seasons: 1 }, [], 1_440_000, null, null).season, 1);
+  // a torrent that skips a season number gives no counts to line up with
+  assert.deepEqual(skipRequest(show, [seasons[1]], 1_440_000, 2, 3).seasonSizes, []);
 });
 
 test("merge takes the first plausible source per kind", () => {
-  const merged = merge(1_560_000, [seg("INTRO", 1000, 89000, "AniLiberty")], [seg("INTRO", 6000, 96000, "AniSkip"), seg("CREDITS", 1_460_000, 1_550_000, "AniSkip")]);
-  assert.deepEqual(merged.map(x => x.source), ["AniLiberty", "AniSkip"]);
+  const merged = merge(1_560_000, [seg("INTRO", 1000, 89000, "TheIntroDB")], [seg("INTRO", 6000, 96000, "AniSkip"), seg("CREDITS", 1_460_000, 1_550_000, "AniSkip")]);
+  assert.deepEqual(merged.map(x => x.source), ["TheIntroDB", "AniSkip"]);
 });
 
 test("implausible segments are dropped or clamped", () => {
@@ -156,64 +159,12 @@ test("implausible segments are dropped or clamped", () => {
   assert.ok(!inSegment(seg("INTRO", 10_000, 70_000), 69_500, hour));
 });
 
-test("Collaps movie page: HLS, voice-overs, subtitles", () => {
-  const html = `<script>makePlayer({ hls: "https:\\/\\/cdn.example\\/m.m3u8?a=1\\u0026b=2", audio: {"names":["Дубляж","Оригинал"]},
-    cc: [{"url":"https://cdn.example/ru.vtt","name":"Русские"}] })</script>`;
-  const p = parseCollaps(html, { Referer: "https://x/" });
-  assert.equal(p.kind, "single");
-  if (p.kind != "single") return;
-  assert.equal(p.stream.url, "https://cdn.example/m.m3u8?a=1&b=2");
-  assert.deepEqual(p.stream.audioNames, ["Дубляж", "Оригинал"]);
-  assert.equal(p.stream.subtitles[0].label, "Русские");
-});
-
-test("Collaps: DASH up to 1080p first, HLS behind it", () => {
-  const html = `makePlayer({ source: { hls: "https://c/a.m3u8", dash: "https://c/a.mpd", dasha: "https://c/a2.mpd", audio: {"names":["Дубляж","delete"]} } });`;
-  const p = parseCollaps(html, {});
-  assert.equal(p.kind, "single");
-  if (p.kind != "single") return;
-  assert.equal(p.stream.format, "DASH");
-  assert.equal(p.stream.url, "https://c/a2.mpd");
-  assert.equal(p.stream.fallback?.format, "HLS");
-  assert.equal(p.stream.fallback?.url, "https://c/a.m3u8");
-  assert.deepEqual(p.stream.fallback?.audioNames, ["Дубляж", "delete"]);
-  const hlsOnly = parseCollaps(`makePlayer({ source: { hls: "https://c/b.m3u8" } });`, {});
-  assert.ok(hlsOnly.kind == "single" && hlsOnly.stream.format == "HLS" && !hlsOnly.stream.fallback);
-});
-
 test("Shikimori markup becomes plain text", () => {
   assert.equal(
     cleanShikimori("Ремейк «[anime=121]Стальной алхимик[/anime]».\n\nСкучающий [[Синигами]] Рюк [リューク] бросает тетрадь. Детектив [character=71]L[/character] и [[Ягами|Лайт]]."),
     "Ремейк «Стальной алхимик».\nСкучающий Синигами Рюк бросает тетрадь. Детектив L и Лайт.",
   );
   assert.equal(cleanShikimori("[i]Нет[/i]"), null);
-});
-
-test("VeoVeo is not offered", () => {
-  assert.ok(isExcluded("Veoveo") && isExcluded("VeoVeo 4K") && !isExcluded("Turbo"));
-});
-
-test("Collaps series with JS-style keys", () => {
-  const html = `seasons: [{season: 1, episodes: [{episode: 2, hls: 'https://c/2.m3u8'}, {episode: 1, hls: 'https://c/1.m3u8', audio: {names: ['A', 'B']}}]}],`;
-  const p = parseCollaps(html, {});
-  assert.equal(p.kind, "series");
-  if (p.kind != "series") return;
-  assert.deepEqual(p.seasons[0].episodes.map(e => e.number), [1, 2]);
-  assert.deepEqual(p.seasons[0].episodes[0].stream.audioNames, ["A", "B"]);
-  assert.equal(balanced("x[1,[2,']'],3]y", 1), "[1,[2,']'],3]");
-  assert.deepEqual(parseLenient("{a: 1, 'b': \"x\",}"), { a: 1, b: "x" });
-});
-
-test("anime title matching: season markers, short catalog names", () => {
-  const titan: Movie = { ...stubMovie(749374, "Атака титанов"), originalTitle: "Attack on Titan", year: 2013, type: "SERIES" };
-  assert.equal(match(titan, "Вторжение Гигантов (четвёртый сезон)", "Attack on Titan: The Final Season"), EXACT);
-  assert.equal(base("Вторжение Гигантов (второй сезон)"), "вторжение гигантов");
-  const frieren: Movie = { ...stubMovie(5401195, "Фрирен"), originalTitle: "Frieren", year: 2023, type: "SERIES" };
-  assert.equal(match(frieren, "Провожающая в последний путь Фрирен", "Sousou no Frieren"), PARTIAL);
-  assert.equal(match(frieren, "Наруто", "Naruto"), NONE);
-  const reze: Movie = { ...stubMovie(5430477, "Человек-бензопила. Фильм: История Резе"), originalTitle: "Chainsaw Man – The Movie: Reze Arc", year: 2025 };
-  assert.ok(queries(reze).includes("Человек-бензопила"));
-  assert.equal(match(reze, "Человек-бензопила: Резе", "Chainsaw Man Movie: Reze-hen"), PARTIAL);
 });
 
 test("catalog queries match the Android app", () => {
@@ -224,4 +175,111 @@ test("catalog queries match the Android app", () => {
   assert.deepEqual(args, [2, 2000, 20000, 2 ** 18]);
   assert.ok(where({ kind: "ANIME", sort: "TREND" })[0].includes(`(genres & ${2 ** 12}) != 0`));
   assert.equal(normalize("Ёлки-палки: 2!"), "елки палки 2");
+});
+
+// ---- torrents (the same cases as the Android app's TorrentLayerTest and ReleaseSearchTest) ----
+
+const HASH = "c9e15763f722f23e98a29decdfae341b98d53056";
+const file = (index: number, name: string, size = 1): TorrentFile => ({ index, name, size, url: `http://127.0.0.1:1/t/${index}/stream` });
+
+test("magnets: a valid hash is required, trackers and case do not matter", () => {
+  assert.ok(validMagnet(`magnet:?xt=urn:btih:${HASH}&dn=x`));
+  assert.ok(validMagnet("magnet:?dn=x&xt=urn:btih:MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U"));
+  assert.ok(!validMagnet("magnet:?xt=urn:btih:123"));
+  assert.ok(!validMagnet(`https://example.com/?xt=urn:btih:${HASH}`));
+  assert.ok(!validMagnet(`magnet:?xt=urn:btih:${HASH}&dn=${"x".repeat(17000)}`));
+  assert.equal(infoHash(`magnet:?xt=urn:btih:${HASH.toUpperCase()}&tr=udp://a`), `urn:btih:${HASH}`);
+  assert.equal(infoHash(`magnet:?tr=udp://b&xt=urn%3Abtih%3A${HASH}`), `urn:btih:${HASH}`);
+});
+
+test("JacRed: seeded first, then Russian, then by seeds; one row per hash", () => {
+  const magnet = (h: string, tr = "") => `magnet:?xt=urn:btih:${h.repeat(40).slice(0, 40)}${tr}`;
+  const rows = parseReleases(JSON.stringify({ Results: [
+    { Title: "Dead", MagnetUri: magnet("a"), Seeders: 0, languages: ["rus"] },
+    { Title: "Eng", MagnetUri: magnet("b"), Seeders: 100, languages: ["eng"], info: { quality: 2160, sizeName: "40 GB" } },
+    { Title: "Rus", MagnetUri: magnet("c"), Seeders: 5, languages: ["rus"], info: { quality: 1080, voices: ["Дубляж", "LostFilm"] } },
+    { Title: "Many", MagnetUri: magnet("d", "&tr=x"), Seeders: 40, languages: ["rus"] },
+    { Title: "Many again", MagnetUri: magnet("d", "&tr=y"), Seeders: 30, languages: ["rus"] },
+    { Title: "", MagnetUri: magnet("e"), Seeders: 9 },
+    { Title: "Bad", MagnetUri: "magnet:?xt=urn:btih:zz", Seeders: 9 },
+  ] }));
+  assert.deepEqual(rows.map(r => r.title), ["Many", "Rus", "Eng", "Dead"]);
+  assert.equal(rows[1].description, "1080p · Дубляж, LostFilm · rus · Сиды 5");
+  assert.equal(rows[2].description, "2160p · eng · 40 GB · Сиды 100");
+  assert.throws(() => parseReleases("{}"));
+  const q = new URL(releaseQuery({ ...stubMovie(1, "Матрица"), originalTitle: "The Matrix", year: 1999 }));
+  assert.deepEqual([q.searchParams.get("Query"), q.searchParams.get("title"), q.searchParams.get("year"), q.searchParams.get("is_serial")], ["The Matrix", "Матрица", "1999", "1"]);
+  assert.equal(new URL(releaseQuery({ ...stubMovie(2, "Тьма"), type: "SERIES" })).searchParams.get("Query"), "Тьма");
+});
+
+test("episode numbers prefer the file name over the folder", () => {
+  assert.deepEqual(episodeNumbers("Show.S01E01-E08/Show.S01E05.1080p.mkv"), [1, 5]);
+  assert.deepEqual(episodeNumbers("Show/Season 2/Show.2x07.mkv"), [2, 7]);
+  assert.deepEqual(episodeNumbers("Show.S03/[Group] Show - 05 [1080p].mkv"), [3, 5]);
+  assert.deepEqual(episodeNumbers("Сезон 2/Шоу - 12v2.mkv"), [2, 12]);
+  assert.deepEqual(episodeNumbers("[Group] Title - 07.mkv"), [1, 7]);
+  assert.deepEqual(episodeNumbers("Show.S02E03/video.mkv"), [2, 3]);
+  assert.equal(episodeNumbers("Movie.2019.1080p.mkv"), null);
+  assert.equal(episodeNumbers("Title - Part One.mkv"), null);
+});
+
+test("episode list: mappings win, one file per number, seasons in order", () => {
+  const files = [file(0, "S/Show.S02E01.mkv"), file(1, "S/Show.S01E02.mkv"), file(2, "S/Show.S01E01.mkv"), file(3, "S/extra.mkv"), file(4, "S/Show.S01E01.srt"), file(5, "S/Show.S01E02.copy.mkv")];
+  const list = episodeList(files, [{ fileIndex: 3, season: 1, episode: 3 }]);
+  assert.deepEqual(list.map(s => [s.number, s.episodes.map(e => [e.number, e.file.index])]), [[1, [[1, 2], [2, 1], [3, 3]]], [2, [[1, 0]]]]);
+  assert.equal(nextEpisode(list, 1, 3)?.file.index, 0);
+  assert.equal(nextEpisode(list, 2, 1), null);
+  assert.equal(nextEpisode(list, null, null), null);
+});
+
+test("subtitles: by name or episode, all of them for a single video", () => {
+  const files = [file(0, "Show.S01E01.mkv"), file(1, "Show.S01E02.mkv"), file(2, "Subs/Show.S01E01.rus.srt"), file(3, "Show.S01E02.ass"), file(4, "Show.S01E01.eng.srt"), file(5, "notes.txt")];
+  assert.deepEqual(streamFor(files[0], files).subtitles.map(f => f.index), [2, 4]);
+  assert.deepEqual(streamFor(files[1], files).subtitles.map(f => f.index), [3]);
+  const film = [file(0, "Film/Film.mkv"), file(1, "Film/Subs/Forced.srt"), file(2, "Film/Film.eng.srt")];
+  assert.deepEqual(streamFor(film[0], film).subtitles.map(f => f.index), [1, 2]);
+  assert.equal(subtitleLabel(film[2], film[0]), "eng");
+  assert.equal(subtitleLabel(film[1], film[0]), "Subs/Forced");
+});
+
+test("progress keys: episode numbers, a lone video as the film, else the file name", () => {
+  const one = [file(0, "Film.mkv"), file(1, "Film.srt")];
+  assert.equal(progressKey(one[0], null, one), "movie");
+  const two = [file(0, "a.mkv"), file(1, "b.mkv")];
+  assert.equal(progressKey(two[1], null, two), "file:b.mkv");
+  assert.equal(progressKey(two[1], [2, 5], two), "s2e5");
+});
+
+test("SRT and ASS become WebVTT", () => {
+  assert.equal(srtToVtt("\uFEFF1\r\n00:00:01,500 --> 00:00:03,000\r\n{\\an8}Привет\r\n\r\n2\r\n00:01:02,05 --> 00:01:04,100\r\nВ 10:30:00,5 встреча\r\n"),
+    "WEBVTT\n\n1\n00:00:01.500 --> 00:00:03.000\nПривет\n\n2\n00:01:02.050 --> 00:01:04.100\nВ 10:30:00,5 встреча\n");
+  const ass = `[Script Info]\nTitle: x\n\n[V4+ Styles]\nFormat: Name, Fontname\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n` +
+    `Dialogue: 0,0:00:05.20,0:00:07.00,Default,,0,0,0,,{\\i1}Первая,\\Nстрока <b>\n` +
+    `Dialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,Раньше\nComment: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,нет\n`;
+  assert.equal(assToVtt(ass), "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nРаньше\n\n00:00:05.200 --> 00:00:07.000\nПервая,\nстрока &lt;b&gt;\n");
+});
+
+test("subtitle files in UTF-8 or Windows-1251", () => {
+  assert.equal(decode(Buffer.from("Привет", "utf8")), "Привет");
+  assert.equal(decode(Buffer.from([0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2])), "Привет");
+  assert.equal(decode(Buffer.from([0xff, 0xfe, 0x1f, 0x04, 0x40, 0x04])), "Пр");
+});
+
+test("external player: found where it is installed, given the title", () => {
+  const env = { ProgramFiles: "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)", PATH: "" };
+  const vlc = "C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe";
+  assert.deepEqual(findPlayer("win32", env, f => f == vlc), { name: "VLC", path: vlc });
+  assert.equal(findPlayer("win32", env, () => false), null);
+  assert.deepEqual(findPlayer("darwin", {}, f => f == "/Applications/IINA.app"), { name: "IINA", path: "/Applications/IINA.app" });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dpm-player-"));
+  fs.writeFileSync(path.join(dir, "mpv"), "");
+  assert.deepEqual(findPlayer("linux", { PATH: `/nonexistent:${dir}` }), { name: "mpv", path: path.join(dir, "mpv") });
+  fs.rmSync(dir, { recursive: true });
+  assert.equal(playerName("C:\\Tools\\mpc-hc64.exe"), "MPC-HC");
+  assert.equal(playerName("/usr/bin/celluloid"), "Celluloid");
+  const url = "http://127.0.0.1:5/x/0/stream.mkv";
+  assert.deepEqual(command({ name: "VLC", path: vlc }, url, "Матрица", "win32"), [vlc, ["--meta-title=Матрица", url]]);
+  assert.deepEqual(command({ name: "mpv", path: "/usr/bin/mpv" }, url, "Тьма", "linux"), ["/usr/bin/mpv", ["--force-media-title=Тьма", url]]);
+  assert.deepEqual(command({ name: "VLC", path: "/Applications/VLC.app" }, url, "T", "darwin"), ["/Applications/VLC.app/Contents/MacOS/VLC", ["--meta-title=T", url]]);
+  assert.deepEqual(command({ name: "Infuse", path: "/Applications/Infuse.app" }, url, "T", "darwin"), ["open", ["-a", "/Applications/Infuse.app", url]]);
 });

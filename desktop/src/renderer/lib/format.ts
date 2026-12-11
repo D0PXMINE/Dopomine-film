@@ -47,3 +47,16 @@ export function kpIdFrom(text: string): number | null {
   const m = /kinopoisk\.ru\/(?:film|series)\/(\d+)/.exec(t) ?? /^(\d{2,9})$/.exec(t);
   return m ? Number(m[1]) : null;
 }
+
+/** 734003200 -> "700 МиБ", the units the settings use. */
+export function bytes(n: number): string {
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(n >= 10 * 1024 ** 3 ? 0 : 1).replace(".", ",")} ГиБ`;
+  if (n >= 1024 ** 2) return `${Math.round(n / 1024 ** 2)} МиБ`;
+  return `${Math.max(1, Math.round(n / 1024))} КиБ`;
+}
+
+/** Bytes a second: "1,2 МиБ/с", "350 КиБ/с". */
+export function speed(n: number): string {
+  if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1).replace(".", ",")} МиБ/с`;
+  return `${Math.round(n / 1024)} КиБ/с`;
+}

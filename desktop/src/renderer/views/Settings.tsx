@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { CatalogInfo, ThemeMode } from "../../shared/types";
+import { BUFFER_SIZES } from "../../shared/types";
 import { api } from "../lib/api";
 import { setSetting, useSettings } from "../lib/state";
 import { toast } from "../lib/toast";
@@ -21,7 +22,8 @@ function Row({ title, desc, children }: { title: string; desc?: string; children
 
 export default function SettingsView() {
   const s = useSettings();
-  const [host, setHost] = useState(s?.playerHost ?? "");
+  const [upload, setUpload] = useState(String(s?.uploadKiB ?? 0));
+  const [player, setPlayer] = useState<string | null>(null);
   const [info, setInfo] = useState<CatalogInfo | null>(null);
   const [version, setVersion] = useState("");
   const [checking, setChecking] = useState(false);
@@ -30,8 +32,15 @@ export default function SettingsView() {
     void api.catalog.info().then(setInfo);
     void api.app.version().then(setVersion);
   }, []);
-  useEffect(() => setHost(s?.playerHost ?? ""), [s?.playerHost]);
+  useEffect(() => setUpload(String(s?.uploadKiB ?? 0)), [s?.uploadKiB]);
+  useEffect(() => void api.torrent.externalPlayer().then(setPlayer), [s?.playerPath]);
   if (!s) return null;
+
+  const saveUpload = () => {
+    const n = /^\d+$/.test(upload.trim()) ? Number(upload.trim()) : NaN;
+    if (Number.isFinite(n)) void setSetting({ uploadKiB: n });
+    else setUpload(String(s.uploadKiB));
+  };
 
   const check = async () => {
     setChecking(true);
@@ -72,12 +81,27 @@ export default function SettingsView() {
         <Row title="Продолжать с места остановки" desc="Запоминать позицию для каждого фильма и серии">
           <Switch checked={s.autoResume} onChange={autoResume => void setSetting({ autoResume })} label="Продолжать с места остановки" />
         </Row>
-        <Row title="Блокировать рекламу" desc="Фильтр рекламы, всплывающих окон и переходов на чужие сайты в плеере сайта">
-          <Switch checked={s.adBlock} onChange={adBlock => void setSetting({ adBlock })} label="Блокировать рекламу" />
+        <Row title="Открывать во внешнем плеере" desc={`Сразу передавать видео ${player ?? "внешнему плееру"}: он играет AC3, DTS, HEVC и встроенные субтитры, но позицию ведёт сам`}>
+          <Switch checked={s.externalPlayer} onChange={externalPlayer => void setSetting({ externalPlayer })} label="Открывать во внешнем плеере" />
         </Row>
-        <Row title="Адрес плеера" desc="Сайт из скрипта; если он переедет на другое зеркало, укажите новый адрес">
-          <label className="field" style={{ width: 280 }}>
-            <input value={host} spellCheck={false} onChange={e => setHost(e.target.value)} onBlur={() => void setSetting({ playerHost: host })} onKeyDown={e => e.key == "Enter" && void setSetting({ playerHost: host })} />
+        <Row title="Внешний плеер" desc={s.playerPath ? s.playerPath : player ? `Найден ${player}` : "VLC, mpv или другой не найден — выберите программу"}>
+          <div className="row-actions">
+            {s.playerPath && <button type="button" className="btn" onClick={() => void setSetting({ playerPath: "" })}>Искать сам</button>}
+            <button type="button" className="btn" onClick={() => void api.torrent.pickPlayer()}><Icon name="folder-open" size={14} /> Выбрать…</button>
+          </div>
+        </Row>
+      </div>
+
+      <div className="settings-section">
+        <div className="caps">Раздачи</div>
+        <Row title="Буфер" desc="Сколько места на диске занимают куски видео во время просмотра. Применяется при следующем запуске">
+          <Segmented<string> value={String(s.bufferMiB)} onChange={v => void setSetting({ bufferMiB: Number(v) })} label="Буфер"
+            options={BUFFER_SIZES.map(n => ({ value: String(n), label: n >= 1024 ? `${n / 1024} ГиБ` : `${n} МиБ` }))} />
+        </Row>
+        <Row title="Ограничение отдачи" desc="КиБ/с для кусков в буфере, 0 — без ограничения">
+          <label className="field" style={{ width: 120 }}>
+            <input inputMode="numeric" value={upload} spellCheck={false} aria-label="Ограничение отдачи, КиБ/с"
+              onChange={e => setUpload(e.target.value.replace(/\D/g, "").slice(0, 7))} onBlur={saveUpload} onKeyDown={e => e.key == "Enter" && saveUpload()} />
           </label>
         </Row>
       </div>

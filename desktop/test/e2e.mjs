@@ -1,5 +1,8 @@
-// Drives the built app with Playwright: screens render, real streams play, intro marks load.
-// Run under a display: xvfb-run -a node test/e2e.mjs [--shots dir] [--online]
+// Drives the built app with Playwright: screens render; torrents from a local seeder play in the
+// app's player (voice-overs, subtitles, episodes, the next episode, a file without sound, the
+// external player) and leave no buffer behind. Needs Go and ffmpeg for the torrent part.
+// Run under a display: xvfb-run -a node test/e2e.mjs [--shots dir] [--online] [--no-torrents]
+import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,13 +15,56 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
 const shots = args.includes("--shots") ? args[args.indexOf("--shots") + 1] : path.join(root, "test", "shots");
 const online = args.includes("--online");
+const torrents = !args.includes("--no-torrents");
 fs.mkdirSync(shots, { recursive: true });
 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), "dpm-e2e-"));
+const buffer = path.join(userData, "buffer");
+const media = path.join(userData, "media");
+const seeders = [];
+
+/** Test videos: a film with two voice-overs and subtitles, a show of two episodes, a film with AC3 sound only. */
+function makeMedia() {
+  const ff = (...a) => {
+    const r = spawnSync("ffmpeg", ["-loglevel", "error", "-y", ...a]);
+    if (r.status != 0) throw new Error(`ffmpeg: ${r.stderr}`);
+  };
+  const src = (t, f) => ["-f", "lavfi", "-i", `testsrc=size=640x360:rate=25:duration=${t}`, "-f", "lavfi", "-i", `sine=f=${f}:sample_rate=48000:duration=${t}`];
+  fs.mkdirSync(path.join(media, "Film.2020", "Subs"), { recursive: true });
+  ff(...src(40, 440), "-f", "lavfi", "-i", "sine=f=880:sample_rate=48000:duration=40", "-map", "0:v", "-map", "1:a", "-map", "2:a",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "25", "-c:a", "aac", "-metadata:s:a:0", "language=rus", "-metadata:s:a:0", "title=Дубляж",
+    "-metadata:s:a:1", "language=eng", "-metadata:s:a:1", "title=Оригинал", path.join(media, "Film.2020", "Film.2020.1080p.mkv"));
+  fs.writeFileSync(path.join(media, "Film.2020", "Film.2020.1080p.rus.srt"), "1\r\n00:00:00,500 --> 00:00:39,000\r\nПроверка субтитров\r\n");
+  fs.writeFileSync(path.join(media, "Film.2020", "Subs", "English.srt"), "1\n00:00:00,500 --> 00:00:39,000\nSubtitle check\n");
+  fs.mkdirSync(path.join(media, "Show.S01"), { recursive: true });
+  for (const n of [1, 2]) ff(...src(12, 300 + n * 100), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "25", "-c:a", "aac", path.join(media, "Show.S01", `Show.S01E0${n}.mkv`));
+  fs.mkdirSync(path.join(media, "Silent"), { recursive: true });
+  ff(...src(20, 440), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "ac3", path.join(media, "Silent", "Silent.2019.mkv"));
+}
+
+/** Seeds a file or folder on 127.0.0.1 with engine/tools/seed; resolves to its magnet. */
+async function seed(target) {
+  const bin = path.join(userData, process.platform == "win32" ? "seed.exe" : "seed");
+  if (!fs.existsSync(bin)) {
+    const r = spawnSync("go", ["build", "-tags", "disable_libutp,nosqlite", "-o", bin, "./tools/seed"], { cwd: path.join(root, "..", "engine"), stdio: "inherit" });
+    if (r.status != 0) throw new Error("seeder did not build");
+  }
+  const child = spawn(bin, [target, "64"], { stdio: ["pipe", "pipe", "ignore"] });
+  seeders.push(child);
+  return new Promise((resolve, reject) => {
+    let out = "";
+    child.stdout.on("data", d => {
+      out += d;
+      if (out.includes("\n")) resolve(out.trim());
+    });
+    child.once("exit", code => reject(new Error(`seeder exited: ${code}`)));
+  });
+}
+
 const app = await electron.launch({
   executablePath: require("electron"),
   args: [root, "--no-sandbox"],
-  env: { ...process.env, DPM_USER_DATA: userData },
+  env: { ...process.env, DPM_USER_DATA: userData, DPM_BUFFER_DIR: buffer },
 });
 const page = await app.firstWindow();
 page.on("console", m => m.type() == "error" && console.log("[renderer]", m.text()));
@@ -85,116 +131,127 @@ try {
   check("dark theme", (await page.evaluate(() => document.documentElement.dataset.theme)) == "dark");
   await shot("07_home_dark");
 
-  if (online) {
-    /** Opens the player for a title and waits until its video really advances. */
-    const playAndWait = async (id, label) => {
-      await page.evaluate(id => window.__dpmTestPlay?.(id), id);
-      const started = Date.now();
-      let t = 0;
-      while (Date.now() - started < 120_000) {
-        await page.waitForTimeout(2000);
-        t = await page.evaluate(() => document.querySelector(".player-video")?.currentTime ?? 0);
-        if (t > 3) break;
-        const err = await page.locator(".player[data-phase=error]").count();
-        if (err) break;
-      }
-      const log = await page.evaluate(() => window.dpm.player.log());
-      check(`${label} plays`, t > 3, `t=${t.toFixed(1)}s; ${log.filter(l => /поток найден|Ошибка|не отдал|HTTP/.test(l)).slice(-3).join(" | ")}`);
-      return t > 3;
-    };
-
-    if (await playAndWait(301, "Матрица")) {
-      await page.mouse.move(600, 400);
-      await page.waitForTimeout(500);
-      await shot("08_player");
-      const voices = await page.evaluate(() => [...document.querySelectorAll(".p-pill")].map(b => b.textContent));
-      check("player controls", voices.some(v => v?.includes("Автопропуск")), voices.join(", "));
-      await page.locator(".p-pill", { hasText: /Дубляж|Многоголосый|Озвучка|Jask/ }).first().click().catch(() => {});
-      await page.waitForTimeout(500);
-      const options = await page.locator(".player-panel .p-option").count();
-      check("voice-overs listed", options >= 2, `${options} voice-overs`);
-      await shot("09_player_voices");
-      await page.keyboard.press("Escape");
-      await page.keyboard.press("Escape");
-      await page.waitForTimeout(500);
-    }
-
-    if (await playAndWait(464963, "Игра престолов (сериал)")) {
-      await page.waitForTimeout(6000);
-      const segments = await page.locator(".seek-segment").count();
-      check("intro marks on the seek bar", segments >= 1, `${segments} segment(s)`);
-      await page.mouse.move(600, 400);
-      await page.locator(".p-pill", { hasText: "Заставка" }).click();
-      await page.waitForTimeout(400);
-      await shot("10_player_skip_panel");
-      await page.keyboard.press("Escape");
-      await page.keyboard.press("Escape");
-      await page.waitForTimeout(500);
-    }
-
-    if (await playAndWait(5401195, "Фрирен (AniLiberty)")) {
-      await page.waitForTimeout(3000);
-      const log = await page.evaluate(() => window.dpm.player.log());
-      check("anime goes to AniLiberty", log.some(l => l.includes("AniLiberty: поток найден")));
-      await page.mouse.move(600, 400);
-      await page.locator(".p-pill", { hasText: /1080p|720p|480p/ }).first().click().catch(() => {});
-      await page.waitForTimeout(400);
-      await shot("11_player_anime_quality");
-      await page.keyboard.press("Escape");
-      await page.keyboard.press("Escape");
-    }
-  }
-
-  if (args.includes("--site")) {
-    // 1) catching a stream from the page: a local stand-in for the player site whose page
-    //    requests a real HLS playlist, the way a balancer's player does
-    const http = await import("node:http");
-    const hlsUrl = "https://cache.libria.fun/videos/media/ts/9542/1/720/f2dc34029cefbeb93e9fbb4c5cfbfa5d.m3u8";
-    const server = http.createServer((req, res) => {
-      res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.end(req.url == "/player" ? `<video src="${hlsUrl}" autoplay muted></video>` : `<iframe src="/player" allowfullscreen></iframe>`);
-    }).listen(0, "127.0.0.1");
-    await new Promise(r => server.once("listening", r));
-    const local = `http://127.0.0.1:${server.address().port}`;
-    await page.evaluate(host => window.dpm.settings.set({ playerHost: host }), local);
-    await page.evaluate(() => window.__dpmTestPlay?.(301));
-    await page.waitForSelector(".player[data-phase=playing]", { timeout: 90_000 });
-    await page.mouse.move(600, 400);
-    await page.locator(".p-pill", { hasText: "Источник" }).click();
-    await page.locator(".p-option", { hasText: "Авто" }).click();
-    let caught = false;
-    for (let i = 0; i < 30 && !caught; i++) {
-      await page.waitForTimeout(2000);
-      caught = await page.evaluate(() => document.querySelector(".player")?.dataset.phase == "playing" && (document.querySelector(".player-video")?.currentTime ?? 0) > 2);
-    }
-    const log = await page.evaluate(() => window.dpm.player.log());
-    check("stream caught from the page and played", caught, log.filter(l => /Найден поток|не появился/.test(l)).slice(-1).join(""));
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("Escape");
-    server.close();
-
-    // 2) the site's own player, shown over the player area (real mirror)
-    await page.evaluate(() => window.dpm.settings.set({ playerHost: "https://fz7-16gs81j.troutcdn.site" }));
-    await page.evaluate(() => window.__dpmTestPlay?.(301));
-    await page.waitForSelector(".player[data-phase=playing]", { timeout: 90_000 });
-    await page.mouse.move(600, 400);
-    await page.locator(".p-pill", { hasText: "Источник" }).click();
-    await page.locator(".p-option", { hasText: "Плеер сайта" }).click();
-    await page.waitForTimeout(8000);
-    const views = await app.evaluate(({ webContents }) => webContents.getAllWebContents().map(w => w.getURL()));
-    check("site player view opened", views.some(u => u.includes("troutcdn")), views.filter(u => u.startsWith("http")).join(", ").slice(0, 160));
-    check("site bar shown", (await page.locator(".player-site-bar").count()) == 1);
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(1500);
-    const after = await app.evaluate(({ webContents }) => webContents.getAllWebContents().filter(w => !w.isDestroyed()).map(w => w.getURL()));
-    check("site player closed with the player", !after.some(u => u.includes("troutcdn")), after.join(", ").slice(0, 160));
-  }
+  if (torrents) await torrentChecks();
 } catch (e) {
   check("no exceptions", false, String(e));
   await shot("zz_failure").catch(() => {});
 } finally {
   await app.close();
+  const leftovers = fs.existsSync(buffer) ? fs.readdirSync(buffer) : [];
+  check("the buffer is gone after quitting", leftovers.length == 0, leftovers.join(", "));
+  seeders.forEach(c => c.kill());
   fs.rmSync(userData, { recursive: true, force: true });
+}
+
+async function torrentChecks() {
+  makeMedia();
+  const [film, show, silent] = [await seed(path.join(media, "Film.2020")), await seed(path.join(media, "Show.S01")), await seed(path.join(media, "Silent"))];
+  const phase = () => page.evaluate(() => document.querySelector(".player")?.dataset.phase ?? null);
+  const time = () => page.evaluate(() => document.querySelector(".player-video")?.currentTime ?? 0);
+  const waitFor = async (what, ok, ms = 60_000) => {
+    const started = Date.now();
+    while (Date.now() - started < ms) {
+      if (await ok()) return true;
+      await page.waitForTimeout(500);
+    }
+    console.log(`  (waited ${ms / 1000} s for ${what})`);
+    return false;
+  };
+  const sessions = () => (fs.existsSync(buffer) ? fs.readdirSync(buffer) : []);
+
+  // 1) a film: own magnet through the title page's dialog
+  await page.evaluate(() => window.__dpmTestOpen?.(301));
+  await page.waitForSelector(".details-title");
+  await page.locator(".details-actions .btn", { hasText: "Выбрать раздачу" }).click();
+  await page.waitForSelector(".source-dialog");
+  // offline JacRed is unreachable: the dialog says so and offers a retry
+  await waitFor("JacRed answer", async () => (await page.locator(".source-dialog .release-state").count()) > 0 || (await page.locator(".release-row").count()) > 0, 40_000);
+  await shot("08_source_dialog");
+  check("release search answers", (await page.locator(".source-dialog .release-state, .source-dialog .release-row").count()) > 0,
+    (await page.locator(".source-dialog .release-state p, .release-row").first().textContent().catch(() => "")) ?? "");
+  await page.locator(".source-dialog .btn", { hasText: "Своя раздача" }).click();
+  await page.locator(".source-dialog input").fill("magnet:?xt=urn:btih:123");
+  await page.locator(".source-dialog .btn", { hasText: "Добавить" }).click();
+  check("a bad magnet is refused", (await page.locator(".source-dialog .form-error").textContent())?.includes("magnet"));
+  await page.locator(".source-dialog input").fill(film);
+  await shot("09_source_manual");
+  await page.locator(".source-dialog .btn", { hasText: "Добавить" }).click();
+  const plays = await waitFor("the film to play", async () => (await phase()) == "playing" && (await time()) > 2);
+  check("film plays from the torrent", plays, `phase=${await phase()} t=${(await time()).toFixed(1)}`);
+  check("a session folder holds the pieces", sessions().length == 1, sessions().join(", "));
+  await page.mouse.move(600, 400);
+  await page.waitForTimeout(400);
+  await shot("10_player_torrent");
+  const pills = await page.locator(".p-pill").allTextContents();
+  check("voice-overs of the file", pills.some(p => p.includes("Дубляж")), pills.join(" | "));
+  await page.locator(".p-pill", { hasText: "Дубляж" }).click();
+  const voices = await page.locator(".player-panel .p-option .title").allTextContents();
+  check("two voice-overs listed", voices.join(",") == "Дубляж,Оригинал", voices.join(","));
+  await page.locator(".player-panel .p-option", { hasText: "Оригинал" }).click();
+  await page.waitForTimeout(800);
+  check("voice-over switched", await page.evaluate(() => document.querySelector(".player-video").audioTracks[1].enabled));
+  await page.locator(".p-pill", { hasText: "Субтитры" }).click();
+  const subs = await page.locator(".player-panel .p-option .title").allTextContents();
+  check("subtitles from the torrent", subs.includes("rus") && subs.includes("Subs/English"), subs.join(","));
+  await page.locator(".player-panel .p-option", { hasText: "rus" }).click();
+  const cue = await waitFor("subtitle cues", () => page.evaluate(() => {
+    const t = [...document.querySelector(".player-video").textTracks].find(x => x.mode == "showing");
+    return !!t?.cues?.length && t.cues[0].text == "Проверка субтитров";
+  }), 20_000);
+  check("SRT shown as WebVTT", cue);
+  await page.waitForTimeout(600);
+  await shot("11_player_subtitles");
+  // the external player gets the address and a title; the session stays for it
+  const fake = path.join(userData, "vlc");
+  const argsFile = path.join(userData, "player-args.txt");
+  fs.writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}"\n`, { mode: 0o755 });
+  await page.evaluate(p => window.dpm.settings.set({ playerPath: p }), fake);
+  await page.mouse.move(600, 420);
+  await page.locator(".p-pill", { hasText: "Во внешнем" }).click();
+  await waitFor("the external player", async () => (await phase()) == "external" && fs.existsSync(argsFile), 10_000);
+  const passed = fs.existsSync(argsFile) ? fs.readFileSync(argsFile, "utf8").trim().split("\n") : [];
+  check("external player gets the stream and the title", passed[0] == "--meta-title=Матрица" && /^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]+\/0\/stream\.mkv$/.test(passed[1] ?? ""), passed.join(" "));
+  await shot("12_player_external");
+  await page.locator(".player-state .btn", { hasText: "Смотреть здесь" }).click();
+  check("back to the app's player", await waitFor("playback again", async () => (await phase()) == "playing" && (await time()) > 1, 20_000));
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  check("closing the player ends the session and its buffer", await waitFor("the buffer to go", async () => sessions().length == 0, 15_000), sessions().join(", "));
+  const saved = await page.evaluate(() => window.dpm.library.position(301, "movie"));
+  check("position saved for the film", saved != null && saved > 0, String(saved));
+
+  // 2) a show: the file picker with the episode numbers, then the next episode on its own
+  await page.evaluate(m => window.dpm.torrent.attach(464963, m), show);
+  await page.evaluate(() => window.__dpmTestPlay?.(464963));
+  await page.waitForSelector(".file-picker", { timeout: 60_000 });
+  const fields = await page.locator(".file-picker .episode-fields input").evaluateAll(els => els.map(e => e.value));
+  check("file picker: episode numbers from the names", fields.join("x") == "1x1", fields.join("x"));
+  await shot("13_file_picker");
+  await page.locator(".file-picker .btn", { hasText: "Смотреть" }).click();
+  check("episode plays", await waitFor("episode 1", async () => (await phase()) == "playing" && (await time()) > 1));
+  await page.evaluate(() => { const v = document.querySelector(".player-video"); v.currentTime = v.duration - 1; });
+  const next = await waitFor("episode 2", async () => (await page.locator(".player-subtitle").textContent())?.includes("1 сезон · 2 серия") && (await time()) > 1, 40_000);
+  check("next episode starts on its own", next, (await page.locator(".player-subtitle").textContent()) ?? "");
+  await page.mouse.move(600, 400);
+  await page.locator(".p-pill", { hasText: "Серии" }).click();
+  const episodes = await page.locator(".player-panel .p-option .title").allTextContents();
+  check("episodes panel", episodes.join(",") == "1 серия,2 серия", episodes.join(","));
+  await shot("14_player_episodes");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  const mapped = await page.evaluate(() => window.dpm.torrent.mappings(464963));
+  check("episode mapping saved", mapped.length >= 1, JSON.stringify(mapped));
+
+  // 3) AC3 sound only: Chromium plays the picture, the player suggests the external one
+  await page.evaluate(m => window.dpm.torrent.attach(326, m), silent);
+  await page.evaluate(() => window.dpm.settings.set({ playerPath: "" }));
+  await page.evaluate(() => window.__dpmTestPlay?.(326));
+  const warned = await waitFor("the no-sound notice", async () => (await page.locator(".player-toast.warn").count()) > 0, 60_000);
+  check("file without supported sound is recognised", warned, (await page.locator(".player-toast.warn").textContent().catch(() => "")) ?? "");
+  await shot("15_player_no_sound");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  check("no session left", await waitFor("the buffer to go", async () => sessions().length == 0, 15_000), sessions().join(", "));
 }
 
 const failed = results.filter(r => !r.ok);

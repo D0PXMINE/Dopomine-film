@@ -2,5 +2,6 @@ node_modules/
 dist/
 release/
 resources/catalog.db
+resources/engine/
 *.log
 test/shots/

@@ -8,6 +8,7 @@ import { navigate, play, useAsync, useLibrary } from "../lib/state";
 import { Icon } from "../components/icons";
 import { Empty, MovieCard, Poster, Shelf } from "../components/Movies";
 import { Spinner } from "../components/primitives";
+import { SourceDialog, TorrentStatus } from "../components/SourceDialog";
 
 function RatingBlock({ label, value, count }: { label: string; value?: number | null; count?: number }) {
   return (
@@ -23,6 +24,7 @@ export default function Details({ id }: { id: number }) {
   const [base, setBase] = useState<Movie | null>(null);
   const favorite = useLibrary(() => api.library.isFavorite(id), false);
   const similar = useAsync(async () => (d ? api.catalog.similar(d.movie) : []), [d?.movie.id]);
+  const [choosing, setChoosing] = useState(false);
 
   // the catalog answers instantly; the details (ratings, cast, description) come from the web
   useEffect(() => void api.catalog.movie(id).then(setBase), [id]);
@@ -57,6 +59,9 @@ export default function Details({ id }: { id: number }) {
             <button type="button" className="btn primary lg" onClick={() => play(m)}>
               <Icon name="play" size={15} filled /> Смотреть
             </button>
+            <button type="button" className="btn lg" onClick={() => setChoosing(true)}>
+              <Icon name="settings-2" size={15} /> Выбрать раздачу
+            </button>
             <button type="button" className="btn lg" onClick={() => void api.library.toggleFavorite(m)}>
               <Icon name={favorite ? "bookmark-check" : "bookmark"} size={15} /> {favorite ? "В избранном" : "В избранное"}
             </button>
@@ -64,6 +69,7 @@ export default function Details({ id }: { id: number }) {
               <Icon name="external-link" size={16} />
             </button>
           </div>
+          <TorrentStatus movieId={m.id} />
           {m.genres.length > 0 && (
             <div className="chips-row">
               {m.genres.map(g => <span key={g} className="chip">{g.toLowerCase()}</span>)}
@@ -98,6 +104,7 @@ export default function Details({ id }: { id: number }) {
         </Shelf>
       )}
       <button type="button" className="link mono small" style={{ margin: "8px 0 24px" }} onClick={() => navigate({ kind: "catalog" })}>Весь каталог →</button>
+      <SourceDialog movie={m} open={choosing} onClose={() => setChoosing(false)} onSaved={() => { setChoosing(false); play(m); }} />
     </div>
   );
 }

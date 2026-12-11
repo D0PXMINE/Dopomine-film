@@ -1,45 +1,60 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { EpisodeHint, Movie, Playable, ResolveResult, Segment, SitePage, Stream } from "../../shared/types";
-import { SOURCE } from "../../shared/types";
+import type { Movie, Segment } from "../../shared/types";
+import { isSeries } from "../../shared/types";
+import type { EpisodeMapping, Season, Stream, TorrentFile, TorrentState } from "../../shared/torrent";
+import { baseName, episodeList, isVideo, nextEpisode as nextOf, progressKey, streamFor, summary } from "../../shared/torrent";
 import { inSegment, merge, SEGMENT_TITLE, SKIP_LABEL, segmentEnd, skipRequest } from "../../shared/segments";
 import { Halftone } from "../halftone/Halftone";
 import { api } from "../lib/api";
-import { clock } from "../lib/format";
+import { clock, speed } from "../lib/format";
 import { closePlayer, setSetting, useSettings } from "../lib/state";
+import { toast } from "../lib/toast";
 import { Icon, IconName } from "../components/icons";
 import { Spinner } from "../components/primitives";
-import { AUTO, Engine, Track } from "./engine";
+import { SourceDialog } from "../components/SourceDialog";
+import { Engine, Missing, OFF, Track } from "./engine";
+import { FilePicker } from "./FilePicker";
 
-type Phase = "resolving" | "playing" | "site" | "error";
-type Panel = null | "sources" | "episodes" | "voice" | "quality" | "subs" | "speed" | "skip" | "log";
+/**
+ * The player: the title's saved release runs in the torrent engine (main process), its file plays
+ * from the engine's local address. As in the Android app: pick a release, then a file (and its
+ * episode numbers), watch with voice-overs, subtitles from the torrent, intro skipping, positions
+ * and the next episode; or hand the address to an external player.
+ */
+type Phase = "connecting" | "source" | "files" | "playing" | "external" | "error";
+type Panel = null | "episodes" | "voice" | "subs" | "speed" | "skip";
 
 interface Item {
   stream: Stream;
-  /** Where the position is saved: "movie", "s1e3", or null until a caught stream is recognised by duration. */
-  key: string | null;
+  /** Where the position is saved: "movie", "s1e3" or "file:<name>". */
+  key: string;
   season: number | null;
   episode: number | null;
-  source: string;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const NEXT_COUNTDOWN = 5;
+const STOPPED = "Просмотр остановлен";
+const errorText = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 
-export default function Player({ movie: input }: { movie: Movie }) {
+export default function Player({ movie }: { movie: Movie }) {
   const settings = useSettings();
   const root = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const siteArea = useRef<HTMLDivElement | null>(null);
   const engine = useRef<Engine | null>(null);
 
-  const [movie, setMovie] = useState(input);
-  const [phase, setPhase] = useState<Phase>("resolving");
-  const [status, setStatus] = useState("Ищем, откуда сайт берёт видео…");
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<ResolveResult | null>(null);
+  const [phase, setPhase] = useState<Phase>("connecting");
+  const [torrent, setTorrent] = useState<TorrentState | null>(null);
+  const [error, setError] = useState<{ message: string; unsupported: boolean } | null>(null);
+  const [files, setFiles] = useState<TorrentFile[]>([]);
+  const [mappings, setMappings] = useState<EpisodeMapping[]>([]);
+  const [last, setLast] = useState<[number, number] | null>(null);
   const [item, setItem] = useState<Item | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
-  const [log, setLog] = useState<string[]>([]);
+  const [showFiles, setShowFiles] = useState(false);
+  const [showSource, setShowSource] = useState(false);
+  const [externalName, setExternalName] = useState<string | null>(null);
+  const [missing, setMissing] = useState<Missing>(null);
   const [, setTick] = useState(0);
   const rerender = useCallback(() => setTick(t => t + 1), []);
   const [controls, setControls] = useState(true);
@@ -53,38 +68,45 @@ export default function Player({ movie: input }: { movie: Movie }) {
   const [countdown, setCountdown] = useState<number | null>(null);
   const [introMark, setIntroMark] = useState<[number, number] | null>(null);
   const [markStart, setMarkStart] = useState<number | null>(null);
-  const [sitePos, setSitePos] = useState<{ t: number; d: number } | null>(null);
-  /** The page over the player area in "site" phase (the site itself, or one player's page). */
-  const [sitePage, setSitePage] = useState<SitePage>({ embedUrl: null, name: "Плеер сайта", catching: false });
-  /** The page a caught stream came from: it plays the video itself if the app cannot. */
-  const caughtFrom = useRef<SitePage | null>(null);
-  /** The other form of the current item was already tried (Collaps: HLS after DASH). */
-  const fellBack = useRef(false);
   const done = useRef(new Set<Segment>());
   const countdownTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const segmentsFor = useRef<string | null>(null);
 
-  const ctx = useRef({ result: null as ResolveResult | null, item: null as Item | null, movie: input });
-  ctx.current.result = result;
-  ctx.current.item = item;
-  ctx.current.movie = movie;
+  /** The running session; "" once it ended. */
+  const session = useRef("");
+  /** Starts of the player are numbered: an answer for an older one is dropped. */
+  const generation = useRef(0);
+  /** Positions saved by the 1.x player under the video's duration ("d5400"), looked up once. */
+  const legacyResume = useRef(false);
+  const missingChecked = useRef(false);
+
+  const ctx = useRef({ item, files, mappings, phase, panel, settings, introMark, segments });
+  ctx.current = { item, files, mappings, phase, panel, settings, introMark, segments };
   const autoSkip = settings?.autoSkip ?? false;
-  const autoSkipRef = useRef(autoSkip);
-  autoSkipRef.current = autoSkip;
 
   const video = () => videoRef.current!;
-  const series = result?.playable?.kind == "series" ? result.playable : null;
+  const seasons: Season[] = useMemo(() => episodeList(files, mappings), [files, mappings]);
+  const seasonsRef = useRef(seasons);
+  seasonsRef.current = seasons;
+  const series = isSeries(movie.type);
+  const videos = useMemo(() => files.filter(isVideo), [files]);
 
   // ---- progress ------------------------------------------------------------------------------
 
   const saveProgress = useCallback(() => {
     const it = ctx.current.item;
     const v = videoRef.current;
-    if (!it?.key || !v || !isFinite(v.duration) || v.currentTime <= 0) return;
-    void api.library.saveProgress(ctx.current.movie.id, it.key, v.currentTime * 1000, v.duration * 1000, it.season, it.episode);
-  }, []);
+    if (!it || !v || ctx.current.phase != "playing" || !isFinite(v.duration) || v.currentTime <= 0) return;
+    void api.library.saveProgress(movie.id, it.key, v.currentTime * 1000, v.duration * 1000, it.season, it.episode);
+  }, [movie.id]);
 
-  // ---- playing ---------------------------------------------------------------------------------
+  // ---- segments ----------------------------------------------------------------------------------
+
+  const cancelCountdown = useCallback(() => {
+    if (countdownTimer.current) clearInterval(countdownTimer.current);
+    countdownTimer.current = null;
+    setCountdown(null);
+  }, []);
 
   const resetSegments = useCallback(() => {
     done.current.clear();
@@ -92,121 +114,143 @@ export default function Player({ movie: input }: { movie: Movie }) {
     setSegments([]);
     setActive(null);
     setSkipped(null);
-    if (countdownTimer.current) clearInterval(countdownTimer.current);
-    countdownTimer.current = null;
-    setCountdown(null);
+    cancelCountdown();
+  }, [cancelCountdown]);
+
+  // ---- the session ---------------------------------------------------------------------------------
+
+  const stopSession = useCallback(() => {
+    if (session.current) void api.torrent.stop(session.current);
+    session.current = "";
   }, []);
 
-  const playItem = useCallback(async (next: Item) => {
+  const begin = useCallback(async () => {
+    const gen = ++generation.current;
     saveProgress();
+    stopSession();
+    engine.current?.destroy();
     resetSegments();
-    setPhase("playing");
+    setItem(null);
+    setFiles([]);
+    setTorrent(null);
     setError(null);
-    setItem(next);
-    fellBack.current = false;
-    let stream: Stream;
+    setPanel(null);
+    setShowFiles(false);
+    setMissing(null);
+    setExternalName(null);
+    setPhase("connecting");
+    const source = await api.torrent.source(movie.id);
+    if (gen != generation.current) return;
+    if (!source) {
+      setPhase("source");
+      setShowSource(true);
+      return;
+    }
+    const [maps, lastEp] = await Promise.all([api.torrent.mappings(movie.id), api.library.lastEpisode(movie.id)]);
+    if (gen != generation.current) return;
+    setMappings(maps);
+    setLast(lastEp);
     try {
-      stream = await api.player.prepare(next.stream);
+      const key = await api.torrent.start(movie.id);
+      if (gen != generation.current) {
+        void api.torrent.stop(key);
+        return;
+      }
+      session.current = key;
     } catch (e) {
-      setError(`Не удалось получить ссылку: ${(e as Error).message}`);
+      setError({ message: errorText(e), unsupported: false });
+      setPhase("error");
+    }
+  }, [movie.id, resetSegments, saveProgress, stopSession]);
+
+  const openExternal = useCallback(async (): Promise<boolean> => {
+    const it = ctx.current.item;
+    if (!it || !session.current) return false;
+    saveProgress();
+    try {
+      const title = [movie.title, it.season != null && it.episode != null ? `${it.season} сезон, ${it.episode} серия` : null].filter(Boolean).join(" · ");
+      const name = await api.torrent.openExternal(session.current, it.stream.file.url, title);
+      engine.current?.destroy();
+      setExternalName(name);
+      setPhase("external");
+      setPanel(null);
+      return true;
+    } catch (e) {
+      toast.error("Внешний плеер не открылся", errorText(e));
+      return false;
+    }
+  }, [movie.title, saveProgress]);
+
+  const selectFile = useCallback(async (file: TorrentFile, numbers: [number, number] | null) => {
+    setShowFiles(false);
+    saveProgress();
+    const all = ctx.current.files;
+    let maps = ctx.current.mappings;
+    if (numbers) {
+      void api.torrent.mapEpisode(movie.id, file.index, numbers[0], numbers[1]);
+      maps = [...maps.filter(m => m.fileIndex != file.index), { fileIndex: file.index, season: numbers[0], episode: numbers[1] }];
+      setMappings(maps);
+    }
+    const stream = streamFor(file, all);
+    const next: Item = { stream, key: progressKey(file, numbers, all), season: numbers?.[0] ?? null, episode: numbers?.[1] ?? null };
+    ctx.current.item = next;
+    setItem(next);
+    resetSegments();
+    setPanel(null);
+    setMissing(null);
+    missingChecked.current = false;
+    const s = ctx.current.settings;
+    const saved = s?.autoResume ? await api.library.position(movie.id, next.key) : null;
+    legacyResume.current = !!s?.autoResume && saved == null;
+    const start = saved != null && saved > 30 ? saved : 0;
+    setResumedAt(start > 0 ? start : null);
+    void api.library.markOpened(movie);
+    if (s?.externalPlayer && (await openExternal())) return;
+    setPhase("playing");
+    ctx.current.phase = "playing";
+    engine.current?.load(stream, start);
+    setControls(true);
+  }, [movie, openExternal, resetSegments, saveProgress]);
+
+  const watchHere = useCallback(async () => {
+    const it = ctx.current.item;
+    if (!it) return;
+    const saved = ctx.current.settings?.autoResume ? await api.library.position(movie.id, it.key) : null;
+    setPhase("playing");
+    ctx.current.phase = "playing";
+    setExternalName(null);
+    engine.current?.load(it.stream, saved ?? 0);
+  }, [movie.id]);
+
+  // the engine's state, once a second: files once the metadata came, errors, speeds
+  useEffect(() => api.torrent.onState(state => {
+    if (!state.session || state.session != session.current) return;
+    setTorrent(state);
+    if (state.error) {
+      session.current = "";
+      const phase = ctx.current.phase;
+      if (phase == "error" && state.error == STOPPED) return;
+      videoRef.current?.pause();
+      setError({ message: phase == "external" && state.error == STOPPED ? "Внешний плеер больше не читает видео — просмотр остановлен" : state.error, unsupported: false });
       setPhase("error");
       return;
     }
-    const s = settingsRef.current;
-    const start = next.key && s?.autoResume ? (await api.library.position(ctx.current.movie.id, next.key)) ?? 0 : 0;
-    setResumedAt(start > 30 ? start : null);
-    engine.current?.load(stream, start > 30 ? start : 0);
-    setControls(true);
-  }, [resetSegments, saveProgress]);
-
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-
-  const playEpisode = useCallback((p: Extract<Playable, { kind: "series" }>, seasonNo: number, episodeNo: number) => {
-    const season = p.seasons.find(s => s.number == seasonNo);
-    const ep = season?.episodes.find(e => e.number == episodeNo);
-    if (!ep) return;
-    void playItem({ stream: ep.stream, key: `s${seasonNo}e${episodeNo}`, season: seasonNo, episode: episodeNo, source: p.sourceName });
-  }, [playItem]);
-
-  const showPage = useCallback((page: SitePage) => {
-    engine.current?.destroy();
-    setSitePage(page);
-    setPhase("site");
-  }, []);
-
-  const start = useCallback(async (r: ResolveResult) => {
-    setResult(r);
-    setMovie(r.movie);
-    if (!r.playable) {
-      if (r.page) showPage(r.page);
-      else if (r.choice == SOURCE.SITE_PLAYER) showPage({ embedUrl: null, name: "Плеер сайта", catching: false });
-      else {
-        setError(r.error ?? "Видео не найдено");
+    if (state.files.length > 0 && ctx.current.files.length == 0) {
+      ctx.current.files = state.files;
+      setFiles(state.files);
+      const list = state.files.filter(isVideo);
+      if (list.length == 0) {
+        setError({ message: "В раздаче нет видеофайлов", unsupported: false });
         setPhase("error");
-      }
-      return;
-    }
-    const p = r.playable;
-    setPageHint(shownHint(r.hint));
-    if (p.kind == "single") {
-      // a caught stream has no stable address; it is recognised by its duration instead
-      const caught = r.choice == SOURCE.SITE || (r.choice ?? "").startsWith("src:");
-      caughtFrom.current = caught ? { ...(r.page ?? { embedUrl: null, name: p.sourceName }), catching: false } : null;
-      void playItem({ stream: p.stream, key: caught ? null : "movie", season: null, episode: null, source: p.sourceName });
-      return;
-    }
-    caughtFrom.current = null;
-    const last = await api.library.lastEpisode(r.movie.id);
-    const season = p.seasons.find(s => s.number == last?.[0]) ?? p.seasons.find(s => s.number == p.startSeason) ?? p.seasons[0];
-    const ep = season.episodes.find(e => e.number == last?.[1]) ?? season.episodes[0];
-    playEpisode(p, season.number, ep.number);
-  }, [playEpisode, playItem]);
-
-  const choose = useCallback(async (key: string) => {
-    setPanel(null);
-    saveProgress();
-    if (key == SOURCE.SITE_PLAYER) {
-      setResult(r => (r ? { ...r, choice: key, playable: null } : r));
-      showPage({ embedUrl: null, name: "Плеер сайта", catching: false });
-      return;
-    }
-    engine.current?.destroy();
-    setPhase("resolving");
-    const title = ctx.current.result?.choices.find(c => c.key == key)?.title ?? key;
-    setStatus(`${title}: получаем поток…`);
-    const r = await api.player.choose(ctx.current.movie, key);
-    await start(r);
-  }, [saveProgress, start]);
-
-  /** A source refused the video: go on down the chain, then catch the site's stream, then show the site. */
-  const fallback = useCallback(async (reason: string) => {
-    const r = ctx.current.result;
-    if (!r) return;
-    const order = r.order;
-    const at = order.indexOf(r.choice ?? "");
-    setPhase("resolving");
-    for (const key of [...(at >= 0 ? order.slice(at + 1) : []), SOURCE.SITE]) {
-      setStatus(`${reason} — пробуем ${r.choices.find(c => c.key == key)?.title ?? "другой источник"}…`);
-      const next = await api.player.choose(ctx.current.movie, key);
-      if (next.playable) {
-        await start(next);
-        return;
+        stopSession();
+      } else if (list.length == 1 && !isSeries(movie.type)) {
+        void selectFile(list[0], null);
+      } else {
+        setPhase("files");
+        setShowFiles(true);
       }
     }
-    setResult({ ...r, choice: SOURCE.SITE_PLAYER, playable: null });
-    showPage({ embedUrl: null, name: "Плеер сайта", catching: false });
-  }, [start, showPage]);
-
-  /** The source menu; the site's list of players may have come in after playback started. */
-  const openSources = useCallback(() => {
-    if (panelRef.current == "sources") {
-      setPanel(null);
-      return;
-    }
-    setPanel("sources");
-    void api.player.choices(ctx.current.movie).then(choices => setResult(r => (r ? { ...r, choices } : r))).catch(() => {});
-  }, []);
+  }), [movie.type, selectFile, stopSession]);
 
   // ---- setup -------------------------------------------------------------------------------------
 
@@ -215,43 +259,26 @@ export default function Player({ movie: input }: { movie: Movie }) {
     engine.current = e;
     e.onChange = rerender;
     e.onError = err => {
-      void api.player.log().then(setLog);
-      const current = e.current;
-      const other = ctx.current.item?.stream.fallback;
-      // the same video in its other form (Collaps: HLS behind DASH) before another source
-      if (other && !fellBack.current && current?.format != other.format) {
-        fellBack.current = true;
-        const at = videoRef.current?.currentTime ?? 0;
-        void api.player.prepare(other).then(s => e.load(s, at));
-        return;
-      }
-      // a caught stream that does not play here: the page it came from plays it itself
-      if (caughtFrom.current) {
-        showPage(caughtFrom.current);
-        return;
-      }
-      void fallback(err.message);
+      saveProgress();
+      setError(err);
+      setPhase("error");
     };
-    let alive = true;
     void (async () => {
-      e.preferredVoice = await api.library.voice(input.id);
-      setIntroMark(await api.settings.introMark(input.id));
-      const r = await api.player.resolve(input);
-      if (alive) await start(r);
+      e.preferredVoice = await api.library.voice(movie.id);
+      setIntroMark(await api.settings.introMark(movie.id));
+      await begin();
     })();
-    const offLog = api.player.onLog(line => setLog(l => [...l.slice(-299), line]));
-    void api.player.log().then(setLog);
     const saver = setInterval(saveProgress, 5000);
     const onFs = () => setFullscreen(document.fullscreenElement != null);
     document.addEventListener("fullscreenchange", onFs);
     return () => {
-      alive = false;
+      generation.current++;
       saveProgress();
       clearInterval(saver);
-      offLog();
       document.removeEventListener("fullscreenchange", onFs);
       e.destroy();
-      void api.player.hideSite();
+      // an external player keeps reading: the session ends once it stops (see torrent.ts)
+      if (ctx.current.phase != "external") stopSession();
       if (document.fullscreenElement) void document.exitFullscreen();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -259,53 +286,28 @@ export default function Player({ movie: input }: { movie: Movie }) {
 
   // ---- episodes --------------------------------------------------------------------------------
 
-  const nextRef = useCallback((): [number, number] | null => {
-    const p = ctx.current.result?.playable;
+  const nextRef = useCallback(() => {
     const it = ctx.current.item;
-    if (p?.kind != "series" || it?.season == null || it.episode == null) return null;
-    const season = p.seasons.find(s => s.number == it.season);
-    const i = season?.episodes.findIndex(e => e.number == it.episode) ?? -1;
-    if (season && i >= 0 && i + 1 < season.episodes.length) return [season.number, season.episodes[i + 1].number];
-    const nextSeason = p.seasons.find(s => s.number > it.season!);
-    return nextSeason?.episodes[0] ? [nextSeason.number, nextSeason.episodes[0].number] : null;
+    return it ? nextOf(seasonsRef.current, it.season, it.episode) : null;
   }, []);
 
   const nextEpisode = useCallback(() => {
     const n = nextRef();
-    const p = ctx.current.result?.playable;
-    if (n && p?.kind == "series") playEpisode(p, n[0], n[1]);
-  }, [nextRef, playEpisode]);
+    if (n) void selectFile(n.file, [n.season, n.number]);
+  }, [nextRef, selectFile]);
 
   // ---- intro skipping ----------------------------------------------------------------------------
 
-  const loadSegments = useCallback(async (durationMs: number, season: number | null, episode: number | null, own: Segment[]) => {
-    const mark: Segment[] = introMarkRef.current ? [{ kind: "INTRO", startMs: introMarkRef.current[0] * 1000, endMs: introMarkRef.current[1] * 1000, source: "Ваша разметка" }] : [];
-    const request = skipRequest(ctx.current.movie, ctx.current.result?.playable, durationMs, season, episode, pageHintRef.current);
-    const found = await api.player.segments(request).catch(() => []);
-    setSegments(merge(durationMs, own, found, mark));
-  }, []);
-  /** The season and episode the player page shows: a stream caught from it carries no numbers. */
-  const [pageHint, setPageHint] = useState<EpisodeHint | null>(null);
-  const pageHintRef = useRef(pageHint);
-  pageHintRef.current = pageHint;
-  const shownHint = (h: EpisodeHint | null | undefined) => (h && (h.season != null || h.episode != null) ? h : null);
-  useEffect(() => api.player.onSiteEpisode(h => setPageHint(shownHint(h))), []);
-  /** Part of what segments were looked up with: only for videos without their own numbers. */
-  const hintKey = (season: number | null, episode: number | null) => (season == null && episode == null ? `${pageHint?.season ?? ""}x${pageHint?.episode ?? ""}` : "");
-  const introMarkRef = useRef(introMark);
-  introMarkRef.current = introMark;
+  const loadSegments = useCallback(async (durationMs: number, season: number | null, episode: number | null) => {
+    const mark = ctx.current.introMark;
+    const own: Segment[] = mark ? [{ kind: "INTRO", startMs: mark[0] * 1000, endMs: mark[1] * 1000, source: "Ваша разметка" }] : [];
+    const sizes = seasonsRef.current.map(s => ({ number: s.number, episodes: s.episodes.reduce((n, e) => Math.max(n, e.number), 0) }));
+    const found = await api.player.segments(skipRequest(movie, sizes, durationMs, season, episode)).catch(() => []);
+    setSegments(merge(durationMs, found, own));
+  }, [movie]);
 
   const seekTo = useCallback((sec: number) => {
-    if (phaseRef.current == "site") void api.player.siteSeek(sec);
-    else if (videoRef.current) videoRef.current.currentTime = sec;
-  }, []);
-  const phaseRef = useRef(phase);
-  phaseRef.current = phase;
-
-  const cancelCountdown = useCallback(() => {
-    if (countdownTimer.current) clearInterval(countdownTimer.current);
-    countdownTimer.current = null;
-    setCountdown(null);
+    if (videoRef.current) videoRef.current.currentTime = sec;
   }, []);
 
   /** Called with the position a few times a second: shows the skip button, or skips on its own. */
@@ -323,7 +325,7 @@ export default function Player({ movie: input }: { movie: Movie }) {
         return;
       }
       setActive(seg);
-      if (autoSkipRef.current && !done.current.has(seg) && !countdownTimer.current && playing) {
+      if (ctx.current.settings?.autoSkip && !done.current.has(seg) && !countdownTimer.current && playing) {
         let left = NEXT_COUNTDOWN;
         setCountdown(left);
         countdownTimer.current = setInterval(() => {
@@ -342,7 +344,7 @@ export default function Player({ movie: input }: { movie: Movie }) {
       }
       return;
     }
-    if (autoSkipRef.current && !done.current.has(seg)) {
+    if (ctx.current.settings?.autoSkip && !done.current.has(seg)) {
       done.current.add(seg);
       seekTo(segmentEnd(seg, durMs) / 1000);
       setActive(null);
@@ -352,30 +354,16 @@ export default function Player({ movie: input }: { movie: Movie }) {
     setActive(seg);
   }, [cancelCountdown, nextEpisode, nextRef, seekTo]);
 
-  // native playback: duration known -> ask the databases; then watch the position
+  // duration known -> ask the databases (it tells their cuts apart)
   const v = videoRef.current;
   const durationMs = v && isFinite(v.duration) ? v.duration * 1000 : 0;
   useEffect(() => {
     if (phase != "playing" || !item || durationMs <= 0) return;
-    const key = `${item.stream.url}:${introMark?.join(",")}:${hintKey(item.season, item.episode)}`;
+    const key = `${item.stream.file.url}:${introMark?.join(",")}`;
     if (segmentsFor.current == key) return;
     segmentsFor.current = key;
-    void loadSegments(durationMs, item.season, item.episode, item.stream.segments);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, item, durationMs, loadSegments, introMark, pageHint]);
-
-  // site player: the page's own video position
-  useEffect(() => api.player.onSiteTime((t, d) => setSitePos({ t, d })), []);
-  useEffect(() => {
-    if (phase != "site" || !sitePos) return;
-    const key = `site:${Math.round(sitePos.d)}:${introMark?.join(",")}:${hintKey(null, null)}`;
-    if (segmentsFor.current != key) {
-      segmentsFor.current = key;
-      done.current.clear();
-      void loadSegments(sitePos.d * 1000, null, null, []);
-    }
-    checkSegments(sitePos.t * 1000, sitePos.d * 1000, true, segments);
-  }, [phase, sitePos, segments, introMark, loadSegments, checkSegments]);
+    void loadSegments(durationMs, item.season, item.episode);
+  }, [phase, item, durationMs, loadSegments, introMark]);
 
   const skipActive = useCallback(() => {
     const seg = active;
@@ -386,12 +374,11 @@ export default function Player({ movie: input }: { movie: Movie }) {
       cancelCountdown();
       nextEpisode();
     } else {
-      const d = phaseRef.current == "site" ? (sitePos?.d ?? 0) * 1000 : (videoRef.current?.duration ?? 0) * 1000;
-      seekTo(segmentEnd(seg, d) / 1000);
+      seekTo(segmentEnd(seg, (videoRef.current?.duration ?? 0) * 1000) / 1000);
     }
-  }, [active, cancelCountdown, nextEpisode, nextRef, seekTo, sitePos]);
+  }, [active, cancelCountdown, nextEpisode, nextRef, seekTo]);
 
-  const currentPos = () => (phaseRef.current == "site" ? sitePos?.t ?? 0 : videoRef.current?.currentTime ?? 0);
+  const currentPos = () => videoRef.current?.currentTime ?? 0;
 
   const markIntro = () => {
     const pos = Math.floor(currentPos());
@@ -417,40 +404,38 @@ export default function Player({ movie: input }: { movie: Movie }) {
     const el = video();
     const onTime = () => {
       rerender();
-      const it = ctx.current.item;
       if (!isFinite(el.duration) || el.duration <= 0) return;
-      checkSegments(el.currentTime * 1000, el.duration * 1000, !el.paused, segmentsRef.current);
-      // a caught stream: recognised by its duration, then it can resume and save like any other
-      if (it && it.key == null && el.duration > 300) {
-        const key = `d${Math.round(el.duration)}`;
-        const updated = { ...it, key };
-        ctx.current.item = updated;
-        setItem(updated);
-        if (settingsRef.current?.autoResume && el.currentTime < 15) {
-          void (async () => {
-            for (let delta = -5; delta <= 5; delta++) {
-              const saved = await api.library.position(ctx.current.movie.id, `d${Math.round(el.duration) + delta}`);
-              if (saved && saved > 30 && saved < el.duration - 90) {
-                el.currentTime = saved;
-                setResumedAt(saved);
-                break;
-              }
+      checkSegments(el.currentTime * 1000, el.duration * 1000, !el.paused, ctx.current.segments);
+      // a position the 1.x player saved for a video of this length
+      if (legacyResume.current) {
+        legacyResume.current = false;
+        const duration = Math.round(el.duration);
+        void (async () => {
+          for (let delta = -5; delta <= 5; delta++) {
+            const saved = await api.library.position(movie.id, `d${duration + delta}`);
+            if (saved && saved > 30 && saved < el.duration - 90 && el.currentTime < 15) {
+              el.currentTime = saved;
+              setResumedAt(saved);
+              break;
             }
-          })();
-        }
+          }
+        })();
+      }
+      // Chromium plays what it can of a file: no sound for AC3 or DTS, no picture for HEVC without a decoder
+      if (!missingChecked.current && el.currentTime > 3 && !el.paused) {
+        missingChecked.current = true;
+        setMissing(engine.current?.missing() ?? null);
       }
     };
     const onEnded = () => {
       saveProgress();
-      if (settingsRef.current?.autoNext && nextRef()) nextEpisode();
+      if (ctx.current.settings?.autoNext && nextRef()) nextEpisode();
       else setControls(true);
     };
     const events: [string, () => void][] = [["timeupdate", onTime], ["play", rerender], ["pause", rerender], ["waiting", rerender], ["playing", rerender], ["progress", rerender], ["volumechange", rerender], ["ratechange", rerender], ["ended", onEnded], ["loadedmetadata", rerender]];
     events.forEach(([n, f]) => el.addEventListener(n, f));
     return () => events.forEach(([n, f]) => el.removeEventListener(n, f));
-  }, [checkSegments, nextEpisode, nextRef, rerender, saveProgress]);
-  const segmentsRef = useRef(segments);
-  segmentsRef.current = segments;
+  }, [checkSegments, movie.id, nextEpisode, nextRef, rerender, saveProgress]);
 
   // volume follows the setting
   useEffect(() => {
@@ -462,48 +447,6 @@ export default function Player({ movie: input }: { movie: Movie }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // site player: shown over the player area by the main process
-  useEffect(() => {
-    if (phase != "site") {
-      void api.player.hideSite();
-      return;
-    }
-    const el = siteArea.current;
-    if (!el) return;
-    const bounds = () => {
-      const r = el.getBoundingClientRect();
-      return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
-    };
-    void api.player.showSite(movie, bounds(), sitePage);
-    const ro = new ResizeObserver(() => void api.player.siteBounds(bounds()));
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-      void api.player.hideSite();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, sitePage]);
-
-  // the page's stream, caught once the viewer pressed play there: the app's player takes over
-  useEffect(() => api.player.onCaught((stream, name, hint) => {
-    if (phaseRef.current != "site") return;
-    const page = { ...sitePageRef.current, catching: false };
-    caughtFrom.current = page;
-    setPageHint(shownHint(hint));
-    setResult(r => (r ? { ...r, playable: { kind: "single", sourceName: name, stream } } : r));
-    void playItem({ stream, key: null, season: null, episode: null, source: name });
-  }), [playItem]);
-  const sitePageRef = useRef(sitePage);
-  sitePageRef.current = sitePage;
-
-  // panels that would sit under the site's native view hide it while open
-  useEffect(() => {
-    if (phase == "site" && siteArea.current) {
-      const r = siteArea.current.getBoundingClientRect();
-      void api.player.siteBounds(panel ? { x: 0, y: 0, width: 0, height: 0 } : { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) });
-    }
-  }, [panel, phase]);
-
   // ---- controls ----------------------------------------------------------------------------------
 
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -511,15 +454,13 @@ export default function Player({ movie: input }: { movie: Movie }) {
     setControls(true);
     if (hideTimer.current) clearTimeout(hideTimer.current);
     hideTimer.current = setTimeout(() => {
-      if (videoRef.current && !videoRef.current.paused && !panelRef.current) setControls(false);
+      if (videoRef.current && !videoRef.current.paused && !ctx.current.panel) setControls(false);
     }, 3000);
   }, []);
-  const panelRef = useRef(panel);
-  panelRef.current = panel;
 
   const toggle = useCallback(() => {
     const el = videoRef.current;
-    if (!el || phaseRef.current != "playing") return;
+    if (!el || ctx.current.phase != "playing") return;
     if (el.ended) el.currentTime = 0;
     if (el.paused) void el.play();
     else el.pause();
@@ -546,15 +487,17 @@ export default function Player({ movie: input }: { movie: Movie }) {
     else void root.current?.requestFullscreen();
   }, []);
 
-  const toggleAutoSkip = useCallback(() => void setSetting({ autoSkip: !autoSkipRef.current }), []);
+  const toggleAutoSkip = useCallback(() => void setSetting({ autoSkip: !ctx.current.settings?.autoSkip }), []);
 
   const close = useCallback(() => {
     saveProgress();
     closePlayer();
   }, [saveProgress]);
 
+  const dialogOpen = showFiles || showSource;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (dialogOpen) return;
       if ((e.target as HTMLElement)?.tagName == "INPUT" && (e.target as HTMLInputElement).type == "text") return;
       const el = videoRef.current;
       switch (e.key) {
@@ -601,7 +544,7 @@ export default function Player({ movie: input }: { movie: Movie }) {
           skipActive();
           break;
         case "Escape":
-          if (panelRef.current) setPanel(null);
+          if (ctx.current.panel) setPanel(null);
           else if (document.fullscreenElement) void document.exitFullscreen();
           else close();
           break;
@@ -609,7 +552,7 @@ export default function Player({ movie: input }: { movie: Movie }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [close, nextEpisode, poke, seekBy, setVolume, skipActive, toggle, toggleFullscreen]);
+  }, [close, dialogOpen, nextEpisode, poke, seekBy, setVolume, skipActive, toggle, toggleFullscreen]);
 
   useEffect(() => {
     if (!skipped) return;
@@ -626,30 +569,45 @@ export default function Player({ movie: input }: { movie: Movie }) {
   // ---- render --------------------------------------------------------------------------------------
 
   const e = engine.current;
-  const audio: Track[] = e?.audioTracks() ?? [];
-  const qualities: Track[] = e?.qualities() ?? [];
-  const texts: Track[] = e?.texts() ?? [];
+  const audio: Track[] = phase == "playing" ? e?.audioTracks() ?? [] : [];
+  const texts: Track[] = phase == "playing" ? e?.texts() ?? [] : [];
   const el = videoRef.current;
   const pos = el?.currentTime ?? 0;
   const dur = el && isFinite(el.duration) ? el.duration : 0;
   const playing = !!el && !el.paused && !el.ended;
   const buffering = phase == "playing" && !!el && el.readyState < 3 && !el.paused;
-  const subtitle = item ? [item.source, item.season != null && item.episode != null ? `${item.season} сезон · ${item.episode} серия` : null].filter(Boolean).join(" · ") : null;
-  const hasNext = nextRef() != null;
+  const numbers = item?.season != null && item.episode != null ? `${item.season} сезон · ${item.episode} серия` : null;
+  const subtitle = item ? [numbers, baseName(item.stream.file.name)].filter(Boolean).join(" · ") : torrent && !torrent.error ? torrent.message : " ";
+  const hasNext = phase == "playing" && nextRef() != null;
   const showChrome = controls || !playing || panel != null || phase != "playing";
+  const status = torrent && !torrent.error ? summary(torrent) : "Подключаемся к раздаче";
 
   return (
     <div ref={root} className={`player ${showChrome ? "" : "idle"}`} onMouseMove={poke} data-phase={phase}>
       <video ref={videoRef} className="player-video" playsInline onClick={toggle} onDoubleClick={toggleFullscreen} style={{ visibility: phase == "playing" ? "visible" : "hidden" }} />
 
-      {phase == "resolving" && (
+      {(phase == "connecting" || phase == "files" || phase == "source") && (
         <div className="player-state">
           <Halftone className="player-art" variant="glyph" cell={6} seed={movie.id % 991} />
           <div className="player-state-title">{movie.title}</div>
-          <div className="mono player-state-status">{status}</div>
+          <div className="mono player-state-status">{phase == "source" ? "Раздача не выбрана" : phase == "files" ? "Выберите файл для просмотра" : status}</div>
           <div className="player-state-actions">
-            <button type="button" className="btn" onClick={() => setPanel(panel == "log" ? null : "log")}><Icon name="scroll-text" size={14} /> Журнал</button>
-            <button type="button" className="btn" onClick={() => void choose(SOURCE.SITE_PLAYER)}><Icon name="monitor-play" size={14} /> Плеер сайта</button>
+            {phase == "files" && <button type="button" className="btn primary" onClick={() => setShowFiles(true)}><Icon name="list-video" size={14} /> Выбрать файл</button>}
+            <button type="button" className="btn" onClick={() => setShowSource(true)}><Icon name="settings-2" size={14} /> {phase == "source" ? "Выбрать раздачу" : "Другая раздача"}</button>
+          </div>
+        </div>
+      )}
+
+      {phase == "external" && (
+        <div className="player-state">
+          <Halftone className="player-art" variant="glyph" cell={6} seed={movie.id % 991} />
+          <div className="player-state-title">Видео открыто в {externalName ?? "внешнем плеере"}</div>
+          <div className="mono player-state-status">{status}</div>
+          <div className="mono player-state-status muted">Раздача работает, пока плеер читает видео. Позицию в нём ведёт сам плеер.</div>
+          <div className="player-state-actions">
+            <button type="button" className="btn primary" onClick={() => void watchHere()}><Icon name="play" size={14} filled /> Смотреть здесь</button>
+            <button type="button" className="btn" onClick={() => void openExternal()}><Icon name="external-link" size={14} /> Открыть снова</button>
+            <button type="button" className="btn" onClick={() => { stopSession(); close(); }}><Icon name="square" size={14} /> Остановить</button>
           </div>
         </div>
       )}
@@ -657,29 +615,33 @@ export default function Player({ movie: input }: { movie: Movie }) {
       {phase == "error" && (
         <div className="player-state">
           <Halftone className="player-art" variant="glyph" cell={6} seed={7} />
-          <div className="player-state-title">Не удалось запустить видео</div>
-          <div className="mono player-state-status">{error}</div>
+          <div className="player-state-title">{error?.message == STOPPED ? STOPPED : "Не удалось запустить видео"}</div>
+          {error?.message != STOPPED && <div className="mono player-state-status">{error?.message}</div>}
           <div className="player-state-actions">
-            <button type="button" className="btn primary" onClick={openSources}><Icon name="settings-2" size={14} /> Другой источник</button>
-            <button type="button" className="btn" onClick={() => void choose(SOURCE.SITE_PLAYER)}><Icon name="monitor-play" size={14} /> Плеер сайта</button>
-            <button type="button" className="btn" onClick={() => setPanel("log")}><Icon name="scroll-text" size={14} /> Журнал</button>
+            {error?.unsupported && session.current && <button type="button" className="btn primary" onClick={() => void openExternal()}><Icon name="external-link" size={14} /> Открыть во внешнем</button>}
+            <button type="button" className={`btn ${error?.unsupported ? "" : "primary"}`} onClick={() => void begin()}><Icon name="refresh-cw" size={14} /> Повторить</button>
+            <button type="button" className="btn" onClick={() => setShowSource(true)}><Icon name="settings-2" size={14} /> Другая раздача</button>
           </div>
         </div>
       )}
 
-      {phase == "site" && <div className="player-site" ref={siteArea} />}
-
-      {buffering && <div className="player-buffering"><Spinner size={40} /></div>}
+      {buffering && (
+        <div className="player-buffering">
+          <Spinner size={40} />
+          {torrent && !torrent.error && <div className="mono player-buffering-status">{torrent.message} · ↓ {speed(torrent.down)} · Пиры {torrent.peers}</div>}
+        </div>
+      )}
 
       <div className={`player-top ${showChrome ? "" : "hidden"}`}>
         <button type="button" className="p-icon" title="Закрыть (Esc)" onClick={close}><Icon name="arrow-left" size={20} /></button>
         <div className="player-titles">
           <div className="player-title truncate">{movie.title}</div>
-          <div className="mono player-subtitle truncate">{phase == "site" ? sitePage.name : subtitle ?? " "}</div>
+          <div className="mono player-subtitle truncate">{subtitle}</div>
         </div>
-        {series && <PillBtn icon="list-video" label="Серии" on={panel == "episodes"} onClick={() => setPanel(panel == "episodes" ? null : "episodes")} />}
-        {result && <PillBtn icon="settings-2" label="Источник" on={panel == "sources"} onClick={openSources} />}
-        <button type="button" className="p-icon" title="Журнал" onClick={() => setPanel(panel == "log" ? null : "log")}><Icon name="scroll-text" size={18} /></button>
+        {phase == "playing" && seasons.length > 0 && <PillBtn icon="list-video" label="Серии" on={panel == "episodes"} onClick={() => setPanel(panel == "episodes" ? null : "episodes")} />}
+        {phase == "playing" && (videos.length > 1 || series) && <PillBtn icon="folder-open" label="Файлы" onClick={() => setShowFiles(true)} />}
+        <PillBtn icon="settings-2" label="Раздача" onClick={() => setShowSource(true)} />
+        {phase == "playing" && <PillBtn icon="external-link" label="Во внешнем" title="Открыть во внешнем плеере (VLC, mpv…)" onClick={() => void openExternal()} />}
         {phase == "playing" && <button type="button" className="p-icon" title="Картинка в картинке" onClick={() => void video().requestPictureInPicture().catch(() => {})}><Icon name="picture-in-picture-2" size={18} /></button>}
         <button type="button" className="p-icon" title="Во весь экран (F)" onClick={toggleFullscreen}><Icon name={fullscreen ? "minimize" : "maximize"} size={18} /></button>
       </div>
@@ -698,10 +660,10 @@ export default function Player({ movie: input }: { movie: Movie }) {
             {hasNext && <button type="button" className="p-icon" title="Следующая серия (N)" onClick={nextEpisode}><Icon name="skip-forward" size={18} filled /></button>}
             <Volume el={el} onChange={setVolume} />
             <span className="mono player-time">{clock(pos)} / {clock(dur)}</span>
+            {torrent && !torrent.error && <span className="mono player-net truncate" title={summary(torrent)}>↓ {speed(torrent.down)} · Сиды {torrent.seeds} · Пиры {torrent.peers}</span>}
             <span className="spacer" />
             {audio.length > 1 && <PillBtn icon="mic" label={audio.find(t => t.selected)?.label.slice(0, 26) ?? "Озвучка"} on={panel == "voice"} onClick={() => setPanel(panel == "voice" ? null : "voice")} />}
-            {qualities.length > 1 && <PillBtn icon="gauge" label={qualities.find(t => t.selected)?.label ?? "Качество"} on={panel == "quality"} onClick={() => setPanel(panel == "quality" ? null : "quality")} />}
-            {texts.length > 1 && <PillBtn icon="captions" label={texts.find(t => t.selected && t.key != "off") ? "Субтитры вкл." : "Субтитры"} on={panel == "subs"} onClick={() => setPanel(panel == "subs" ? null : "subs")} />}
+            {texts.length > 1 && <PillBtn icon="captions" label={texts.find(t => t.selected && t.key != OFF) ? "Субтитры вкл." : "Субтитры"} on={panel == "subs"} onClick={() => setPanel(panel == "subs" ? null : "subs")} />}
             <PillBtn icon="fast-forward" label="Автопропуск" primary={autoSkip} onClick={toggleAutoSkip} title="Пропускать заставки автоматически" />
             <PillBtn icon="timer" label={segments.some(s => s.kind == "INTRO") ? "Заставка" : "Заставка ?"} on={panel == "skip"} onClick={() => setPanel(panel == "skip" ? null : "skip")} />
             <PillBtn icon="clock" label={`${el?.playbackRate ?? 1}×`} on={panel == "speed"} onClick={() => setPanel(panel == "speed" ? null : "speed")} />
@@ -709,33 +671,31 @@ export default function Player({ movie: input }: { movie: Movie }) {
         </div>
       )}
 
-      {phase == "site" && (
-        <div className="player-site-bar">
-          {sitePage.catching
-            ? <span className="mono"><Spinner size={12} /> Если видео не запускается само, нажмите ▶ в плеере — приложение подхватит поток</span>
-            : <span className="mono muted">Плеер сайта: реклама и переходы на чужие сайты заблокированы</span>}
-          <span className="spacer" />
-          <PillBtn icon="fast-forward" label="Автопропуск" primary={autoSkip} onClick={toggleAutoSkip} />
-          <PillBtn icon="timer" label="Заставка" on={panel == "skip"} onClick={() => setPanel(panel == "skip" ? null : "skip")} />
+      {missing && phase == "playing" && (
+        <div className="player-toast warn">
+          <Icon name="triangle-alert" size={14} />
+          <span className="mono">{missing == "audio" ? "Встроенный плеер не воспроизводит звук этого файла (AC3, DTS…)" : "Встроенный плеер не показывает видео этого файла (HEVC, 10 бит…)"}</span>
+          <button type="button" className="btn sm" onClick={() => void openExternal()}>Открыть во внешнем</button>
+          <button type="button" className="p-icon sm" title="Скрыть" onClick={() => setMissing(null)}><Icon name="x" size={14} /></button>
         </div>
       )}
 
-      {resumedAt != null && phase == "playing" && (
+      {!missing && resumedAt != null && phase == "playing" && (
         <div className="player-toast">
           <span className="mono">Продолжаем с {clock(resumedAt)}</span>
           <button type="button" className="btn sm" onClick={() => { if (el) el.currentTime = 0; setResumedAt(null); }}>С начала</button>
         </div>
       )}
 
-      {skipped && (
+      {!missing && skipped && (
         <div className="player-toast">
           <span className="mono">{SEGMENT_TITLE[skipped.kind]} пропущен{skipped.kind == "INTRO" ? "а" : ""}</span>
           <button type="button" className="btn sm" onClick={() => { seekTo(skipped.startMs / 1000); setSkipped(null); }}>Вернуть</button>
         </div>
       )}
 
-      {active && panel == null && (
-        <div className={`player-skip ${phase == "site" ? "site" : ""}`}>
+      {active && panel == null && phase == "playing" && (
+        <div className="player-skip">
           {countdown != null && <button type="button" className="btn" onClick={() => { done.current.add(active); cancelCountdown(); }}>Отмена</button>}
           <button type="button" className="btn primary lg" onClick={skipActive}>
             <Icon name="skip-forward" size={15} filled />
@@ -744,32 +704,46 @@ export default function Player({ movie: input }: { movie: Movie }) {
         </div>
       )}
 
-      {panel && (
+      {panel && phase == "playing" && (
         <aside className="player-panel" onMouseMove={ev => ev.stopPropagation()}>
           <div className="player-panel-head">
-            <span className="caps">{({ sources: "Источник", episodes: "Серии", voice: "Озвучка", quality: "Качество", subs: "Субтитры", speed: "Скорость", skip: "Пропуск заставок", log: "Журнал" } as const)[panel]}</span>
+            <span className="caps">{({ episodes: "Серии", voice: "Озвучка", subs: "Субтитры", speed: "Скорость", skip: "Пропуск заставок" } as const)[panel]}</span>
             <button type="button" className="p-icon sm" onClick={() => setPanel(null)}><Icon name="x" size={16} /></button>
           </div>
           <div className="player-panel-body scroll">
-            {panel == "sources" && result && (
+            {panel == "episodes" && <Episodes seasons={seasons} item={item} onPick={ep => { setPanel(null); void selectFile(ep.file, [ep.season, ep.number]); }} />}
+            {panel == "voice" && audio.map(t => <Option key={t.key} title={t.label} subtitle={t.detail} selected={t.selected} onClick={() => { const label = e?.setAudio(t.key); if (label) void api.library.setVoice(movie.id, label); setPanel(null); }} />)}
+            {panel == "subs" && (
               <>
-                <p className="panel-note">AniLiberty, AnimeVost и Collaps играют прямо в приложении; остальные — поток, пойманный со страницы плеера.</p>
-                {result.choices.map(c => <Option key={c.key} title={c.title} subtitle={c.subtitle} selected={c.key == result.choice} onClick={() => void choose(c.key)} />)}
+                <p className="panel-note">Субтитры из раздачи: SRT, WebVTT и ASS (без оформления). Встроенные в MKV показывает внешний плеер.</p>
+                {texts.map(t => <Option key={t.key} title={t.label} subtitle={t.detail} selected={t.selected} onClick={() => void e?.setText(t.key).catch(err => toast.error("Субтитры не загрузились", errorText(err)))} />)}
               </>
             )}
-            {panel == "episodes" && series && <Episodes series={series} item={item} onPick={(s, ep) => { setPanel(null); playEpisode(series, s, ep); }} />}
-            {panel == "voice" && audio.map(t => <Option key={t.key} title={t.label} subtitle={t.detail ? `${t.detail} каналов` : undefined} selected={t.selected} onClick={() => { const label = e?.setAudio(t.key); if (label) void api.library.setVoice(movie.id, label); setPanel(null); }} />)}
-            {panel == "quality" && qualities.map(t => <Option key={t.key} title={t.label} subtitle={t.key == AUTO ? t.detail ?? "Подбирается под скорость сети" : t.detail} selected={t.selected} onClick={() => { e?.setQuality(t.key); setPanel(null); }} />)}
-            {panel == "subs" && texts.map(t => <Option key={t.key} title={t.label} selected={t.selected} onClick={() => { e?.setText(t.key); setPanel(null); }} />)}
             {panel == "speed" && SPEEDS.map(s => <Option key={s} title={`${s}×`} subtitle={s == 1 ? "Обычная" : undefined} selected={(el?.playbackRate ?? 1) == s} onClick={() => { if (el) el.playbackRate = s; setPanel(null); }} />)}
             {panel == "skip" && (
               <SkipPanel autoSkip={autoSkip} segments={segments} introMark={introMark} markStart={markStart} position={currentPos()}
                 onToggle={toggleAutoSkip} onMark={markIntro} onClear={clearMark} />
             )}
-            {panel == "log" && <div className="player-log mono">{log.map((l, i) => <div key={i}>{l}</div>)}</div>}
           </div>
         </aside>
       )}
+
+      <FilePicker open={showFiles && videos.length > 0} files={videos} mappings={mappings} series={series} last={last}
+        onPick={(f, n) => void selectFile(f, n)}
+        onClose={() => {
+          setShowFiles(false);
+          // nothing plays yet: back out of the player, as on Android
+          if (ctx.current.phase == "files") close();
+        }} />
+      <SourceDialog movie={movie} open={showSource}
+        onSaved={() => {
+          setShowSource(false);
+          void begin();
+        }}
+        onClose={() => {
+          setShowSource(false);
+          if (ctx.current.phase == "source") close();
+        }} />
     </div>
   );
 }
@@ -855,18 +829,18 @@ function Volume({ el, onChange }: { el: HTMLVideoElement | null; onChange: (v: n
   );
 }
 
-function Episodes({ series, item, onPick }: { series: Extract<Playable, { kind: "series" }>; item: Item | null; onPick: (season: number, episode: number) => void }) {
-  const [season, setSeason] = useState(item?.season ?? series.seasons[0]?.number);
-  const list = useMemo(() => series.seasons.find(s => s.number == season)?.episodes ?? [], [series, season]);
+function Episodes({ seasons, item, onPick }: { seasons: Season[]; item: Item | null; onPick: (ep: Season["episodes"][number]) => void }) {
+  const [season, setSeason] = useState(item?.season ?? seasons[0]?.number);
+  const list = useMemo(() => seasons.find(s => s.number == season)?.episodes ?? [], [seasons, season]);
   return (
     <>
-      {series.seasons.length > 1 && (
+      {seasons.length > 1 && (
         <div className="season-chips">
-          {series.seasons.map(s => <button key={s.number} type="button" className={`chip ${s.number == season ? "on" : ""}`} onClick={() => setSeason(s.number)}>{s.number} сезон</button>)}
+          {seasons.map(s => <button key={s.number} type="button" className={`chip ${s.number == season ? "on" : ""}`} onClick={() => setSeason(s.number)}>{s.number} сезон</button>)}
         </div>
       )}
       {list.map(ep => (
-        <Option key={ep.number} title={`${ep.number} серия`} subtitle={ep.title ?? undefined} selected={item?.season == ep.season && item?.episode == ep.number} onClick={() => onPick(ep.season, ep.number)} />
+        <Option key={ep.number} title={`${ep.number} серия`} subtitle={baseName(ep.file.name)} selected={item?.season == ep.season && item?.episode == ep.number} onClick={() => onPick(ep)} />
       ))}
     </>
   );
@@ -878,7 +852,7 @@ function SkipPanel({ autoSkip, segments, introMark, markStart, position, onToggl
 }) {
   return (
     <>
-      <p className="panel-note">Разметка берётся у источника и из открытых баз TheIntroDB, IntroDB и AniSkip. Если её нет — отметьте заставку сами: она будет пропускаться во всех сериях.</p>
+      <p className="panel-note">Разметка берётся из открытых баз TheIntroDB, IntroDB и AniSkip. Если её нет — отметьте заставку сами: она будет пропускаться во всех сериях.</p>
       <Option title="Пропускать автоматически" subtitle="Заставки и пересказы — сразу, на титрах — следующая серия" selected={autoSkip} onClick={onToggle} />
       <div className="caps" style={{ margin: "14px 4px 8px" }}>Эта серия</div>
       {segments.length == 0 && <div className="muted" style={{ padding: "0 4px 8px" }}>Разметки пока нет</div>}

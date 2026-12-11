@@ -1,23 +1,26 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, protocol, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, session, shell } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { CatalogQuery, Movie, SearchKind, Settings, SitePage, SkipRequest, Stream } from "../shared/types";
+import type { CatalogQuery, Movie, SearchKind, Settings, SkipRequest } from "../shared/types";
+import { validMagnet } from "../shared/torrent";
 import * as catalog from "./catalog";
-import * as media from "./media";
-import * as player from "./player";
-import { pickerHost } from "./resolve/playerSite";
-import * as site from "./site";
+import * as external from "./external";
+import { searchReleases } from "./releases";
 import { fetchSegments } from "./skip";
 import * as store from "./store";
+import * as torrent from "./torrent";
 
 /**
  * dopamine for desktop. The window (React, src/renderer) shows the catalog and plays videos;
- * this process reads the catalog, talks to the player sites and keeps the library.
+ * this process reads the catalog, runs the torrent engine and keeps the library.
  */
 protocol.registerSchemesAsPrivileged([
   { scheme: "dpm", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
 ]);
+
+// voice-overs of a file (video.audioTracks) are behind a Blink feature
+app.commandLine.appendSwitch("enable-blink-features", "AudioVideoTracks");
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 // tests run with a throwaway profile
@@ -64,7 +67,6 @@ function createWindow() {
       spellcheck: false,
     },
   });
-  media.setPlayerContents(win.webContents.id);
   win.once("ready-to-show", () => win?.show());
   win.on("enter-full-screen", () => win?.webContents.send("app.fullscreen", true));
   win.on("leave-full-screen", () => win?.webContents.send("app.fullscreen", false));
@@ -122,38 +124,53 @@ function registerIpc() {
   handle("settings.introMark", (id: number) => store.introMark(id));
   handle("settings.setIntroMark", (id: number, mark: [number, number] | null) => store.setIntroMark(id, mark));
 
-  handle("player.resolve", (m: Movie) => player.resolve(m));
-  handle("player.choose", (m: Movie, key: string) => player.choose(m, key));
-  handle("player.prepare", (s: Stream) => media.prepare(s));
-  handle("player.choices", (m: Movie) => player.choicesOf(m));
-  handle("player.segments", (r: SkipRequest) => fetchSegments(r, player.log));
-  handle("player.log", () => player.logLines());
-  handle("player.showSite", async (m: Movie, bounds: Electron.Rectangle, page?: SitePage | null) => {
-    if (!win) return;
-    const s = store.settings();
-    const mirror = s.playerHost.replace(/\/+$/, "");
-    const picker = await pickerHost(mirror, m.id);
-    site.showSite(win, mirror, picker, m.id, s.adBlock, bounds, (t, d) => win?.webContents.send("player.siteTime", t, d), {
-      embedUrl: page?.embedUrl,
-      onStream: page?.catching
-        ? stream => {
-          player.log(`${page.name}: поток пойман — играет плеер приложения`);
-          win?.webContents.send("player.caught", stream, page.name, site.pageHint());
-        }
-        : undefined,
-      onEpisode: hint => win?.webContents.send("player.siteEpisode", hint),
-    });
+  handle("torrent.releases", (m: Movie) => searchReleases(m));
+  handle("torrent.source", (id: number) => store.torrentSource(id));
+  handle("torrent.attach", (id: number, magnet: string) => {
+    const value = magnet.trim();
+    if (!validMagnet(value)) throw new Error("Проверьте magnet-ссылку и её хеш");
+    store.attachSource(id, value);
   });
-  handle("player.hideSite", () => win && site.hideSite(win));
-  handle("player.siteBounds", (b: Electron.Rectangle) => site.siteBounds(b));
-  handle("player.siteSeek", (seconds: number) => site.siteSeek(seconds));
+  handle("torrent.attachFile", async (id: number) => {
+    const r = win ? await dialog.showOpenDialog(win, { title: "Файл .torrent", properties: ["openFile"], filters: [{ name: "Торрент", extensions: ["torrent"] }, { name: "Все файлы", extensions: ["*"] }] }) : null;
+    const file = r && !r.canceled ? r.filePaths[0] : null;
+    return file ? store.importTorrent(id, file) : null;
+  });
+  handle("torrent.mappings", (id: number) => store.episodeMappings(id));
+  handle("torrent.mapEpisode", (id: number, index: number, season: number, episode: number) => store.mapEpisode(id, index, season, episode));
+  handle("torrent.start", (id: number) => torrent.start(id));
+  handle("torrent.stop", (key: string) => torrent.stop(key));
+  handle("torrent.state", () => torrent.state());
+  handle("torrent.text", (url: string) => torrent.text(url));
+  handle("torrent.openExternal", async (key: string, url: string, title: string) => {
+    if (torrent.state().session != key || !torrent.state().files.some(f => f.url == url)) throw new Error("Просмотр уже завершён");
+    const name = await external.open(url, title, store.settings().playerPath);
+    torrent.markExternal(key);
+    return name;
+  });
+  handle("torrent.externalPlayer", () => {
+    const custom = store.settings().playerPath;
+    return custom ? external.playerName(custom) : external.findPlayer()?.name ?? null;
+  });
+  handle("torrent.pickPlayer", async () => {
+    const r = win ? await dialog.showOpenDialog(win, {
+      title: "Внешний видеоплеер",
+      properties: ["openFile"],
+      ...(process.platform == "win32" ? { filters: [{ name: "Программы", extensions: ["exe"] }] } : {}),
+      ...(process.platform == "darwin" ? { defaultPath: "/Applications" } : {}),
+    }) : null;
+    const file = r && !r.canceled ? r.filePaths[0] : null;
+    if (file) store.setSettings({ playerPath: file });
+    return file;
+  });
+  handle("player.segments", (r: SkipRequest) => fetchSegments(r));
 
   handle("app.version", () => app.getVersion());
   handle("app.openExternal", (url: string) => (/^https?:/.test(url) ? shell.openExternal(url) : undefined));
   handle("app.setFullScreen", (on: boolean) => win?.setFullScreen(on));
   handle("app.isFullScreen", () => win?.isFullScreen() ?? false);
 
-  player.onLog(line => win?.webContents.send("player.logLine", line));
+  torrent.onState(state => win?.webContents.send("torrent.state", state));
   store.onChange(() => {
     win?.webContents.send("library.changed");
     win?.webContents.send("settings.changed", store.settings());
@@ -200,7 +217,12 @@ if (!app.requestSingleInstanceLock()) {
       if (!file.startsWith(rendererDir)) return new Response("not found", { status: 404 });
       return net.fetch(pathToFileURL(file).toString());
     });
-    media.installMediaHooks();
+    // Kinopoisk's poster CDN is happiest without an app referer
+    session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["https://*/*"] }, (d, cb) => {
+      if (d.resourceType == "image") delete d.requestHeaders.Referer;
+      cb({ requestHeaders: d.requestHeaders });
+    });
+    torrent.startCleanup();
     registerIpc();
     createWindow();
     // a quiet look for a newer catalog every few days
@@ -214,4 +236,7 @@ if (!app.requestSingleInstanceLock()) {
     store.flush();
     app.quit();
   });
+
+  // the engine goes with the app, and its buffer with it
+  app.on("will-quit", () => torrent.shutdown());
 }

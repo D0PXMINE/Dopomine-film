@@ -574,8 +574,6 @@
   background: linear-gradient(rgba(0, 0, 0, 0.8), transparent);
 }
 
-.player[data-phase="site"] .player-top,
-.player[data-phase="resolving"] .player-top,
 .player[data-phase="error"] .player-top {
   background: #000;
 }
@@ -660,8 +658,7 @@
   margin-top: 8px;
 }
 
-.player-row .spacer,
-.player-site-bar .spacer {
+.player-row .spacer {
   flex: 1;
 }
 
@@ -787,7 +784,7 @@
   opacity: 1;
 }
 
-/* resolving / error screens */
+/* connecting / error screens */
 .player-state {
   position: absolute;
   inset: 64px 0 0;
@@ -824,31 +821,6 @@
   margin-top: 10px;
 }
 
-/* the site's own player sits in this box (a native view placed by the main process) */
-.player-site {
-  position: absolute;
-  top: 64px;
-  left: 0;
-  right: 0;
-  bottom: 56px;
-  background: #000;
-}
-
-.player-site-bar {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 56px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 16px;
-  background: #000;
-  font-size: 12px;
-  z-index: 3;
-}
-
 /* skip button, notices */
 .player-skip {
   position: absolute;
@@ -859,12 +831,7 @@
   gap: 8px;
 }
 
-.player-skip.site {
-  bottom: 8px;
-  right: 270px;
-}
-
-.player.idle .player-skip:not(.site) {
+.player.idle .player-skip {
   bottom: 36px;
 }
 
@@ -890,11 +857,7 @@
   font-size: 12px;
 }
 
-.player[data-phase="site"] .player-toast {
-  bottom: 64px;
-}
-
-/* side panel: sources, episodes, voices, qualities… */
+/* side panel: episodes, voices, subtitles… */
 .player-panel {
   position: absolute;
   top: 72px;
@@ -983,11 +946,218 @@
   font-size: 13px;
 }
 
-.player-log {
+
+/* ---- releases, files, torrent status ------------------------------------------------------------ */
+
+/* dialogs open over the player too */
+.backdrop {
+  z-index: 150;
+}
+
+.modal-footer .spacer {
+  flex: 1;
+}
+
+.field.block {
+  width: 100%;
+}
+
+.form-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--danger, #d64545);
+}
+
+.source-dialog .modal-body,
+.file-picker .modal-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: calc(100vh - 48px);
+}
+
+.release-filter {
+  margin-top: 20px;
+}
+
+.release-list,
+.file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 12px;
+  min-height: 120px;
+  max-height: 52vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-row);
+  padding: 4px;
+}
+
+.release-row,
+.file-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  text-align: left;
+  color: var(--text);
+}
+
+.release-row:hover:not(:disabled),
+.file-row:hover {
+  background: var(--surface-2);
+}
+
+.release-row.selected,
+.file-row.selected {
+  background: var(--surface-3);
+}
+
+.release-title {
+  font-size: 13.5px;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.release-detail {
   font-size: 11px;
-  line-height: 1.6;
+  color: var(--text-3);
+}
+
+.release-state {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 20px;
+  padding: 12px 4px;
+}
+
+.release-count {
+  margin-top: 8px;
+}
+
+.manual-source {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.manual-source p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.file-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.file-row .radio {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+}
+
+.file-row.selected .radio {
+  border: 4.5px solid var(--text);
+}
+
+.file-row .file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-row .mono {
+  flex: none;
+  font-size: 11px;
+}
+
+.episode-fields {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+.episode-fields .field {
+  width: 150px;
+}
+
+.episode-fields .field input {
+  min-width: 0;
+}
+
+.episode-fields .form-error {
+  margin-top: 0;
+}
+
+.torrent-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 640px;
+  margin-top: 14px;
+  font-size: 11.5px;
   color: var(--text-2);
-  padding: 0 6px;
-  word-break: break-all;
-  user-select: text;
+}
+
+.row-actions {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+
+.player-net {
+  min-width: 0;
+  margin-left: 12px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.player-buffering {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.player-buffering-status {
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.player[data-phase="connecting"] .player-top,
+.player[data-phase="files"] .player-top,
+.player[data-phase="source"] .player-top,
+.player[data-phase="external"] .player-top {
+  background: #000;
+}
+
+.player-toast.warn {
+  max-width: calc(100% - 40px);
+  border-color: rgba(255, 196, 0, 0.45);
 }

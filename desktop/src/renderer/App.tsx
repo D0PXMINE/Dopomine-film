@@ -21,9 +21,11 @@ export default function App() {
 
   useEffect(() => setMotionEnabled(settings?.animations ?? true), [settings?.animations]);
 
-  // tests open the player directly by Kinopoisk ID
+  // tests open the player (or the title's page) directly by Kinopoisk ID
   useEffect(() => {
-    (window as unknown as { __dpmTestPlay: (id: number) => void }).__dpmTestPlay = id => void api.catalog.movie(id).then(play);
+    const w = window as unknown as { __dpmTestPlay: (id: number) => void; __dpmTestOpen: (id: number) => void };
+    w.__dpmTestPlay = id => void api.catalog.movie(id).then(play);
+    w.__dpmTestOpen = id => openDetails(id);
   }, []);
 
   // Kinopoisk links opened with the app

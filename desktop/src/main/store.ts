@@ -1,23 +1,42 @@
 import { app } from "electron";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { EpisodeMapping } from "../shared/torrent";
+import { validMagnet } from "../shared/torrent";
 import type { HistoryItem, Movie, Settings } from "../shared/types";
-
-/** The userscript's player site; can be changed in settings when it moves to another mirror. */
-export const DEFAULT_PLAYER_HOST = "https://fz7-16gs81j.troutcdn.site";
+import { BUFFER_SIZES } from "../shared/types";
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
   animations: true,
-  playerHost: DEFAULT_PLAYER_HOST,
-  adBlock: true,
   autoResume: true,
   autoNext: true,
   autoSkip: false,
   volume: 1,
   muted: false,
   catalogCheckedAt: 0,
+  bufferMiB: 512,
+  uploadKiB: 0,
+  externalPlayer: false,
+  playerPath: "",
 };
+
+/** Settings of this version only: the player site's address and ad blocking of 1.x are gone. */
+function known(raw: Partial<Settings> | undefined): Settings {
+  const out = { ...DEFAULT_SETTINGS };
+  for (const key of Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]) {
+    const v = raw?.[key];
+    if (v !== undefined && typeof v == typeof DEFAULT_SETTINGS[key]) (out as Record<string, unknown>)[key] = v;
+  }
+  return checked(out);
+}
+
+function checked(s: Settings): Settings {
+  if (!BUFFER_SIZES.includes(s.bufferMiB)) s.bufferMiB = DEFAULT_SETTINGS.bufferMiB;
+  s.uploadKiB = Number.isFinite(s.uploadKiB) ? Math.min(1_000_000, Math.max(0, Math.round(s.uploadKiB))) : 0;
+  return s;
+}
 
 interface Progress {
   positionSec: number;
@@ -35,6 +54,10 @@ interface Data {
   introMarks: Record<string, [number, number]>;
   /** movieId -> voice-over picked last time */
   voices: Record<string, string>;
+  /** movieId -> its release: a magnet, or "torrent:<file>" for a .torrent kept in the data folder */
+  sources: Record<string, string>;
+  /** movieId -> file index -> [season, episode] the viewer confirmed */
+  episodes: Record<string, Record<string, [number, number]>>;
 }
 
 const file = () => path.join(app.getPath("userData"), "library.json");
@@ -52,12 +75,14 @@ function load(): Data {
     // first start, or a damaged file: start clean rather than refuse to open
   }
   data = {
-    settings: { ...DEFAULT_SETTINGS, ...(raw.settings ?? {}) },
+    settings: known(raw.settings),
     favorites: raw.favorites ?? [],
     history: raw.history ?? [],
     progress: raw.progress ?? {},
     introMarks: raw.introMarks ?? {},
     voices: raw.voices ?? {},
+    sources: raw.sources ?? {},
+    episodes: raw.episodes ?? {},
   };
   return data;
 }
@@ -94,23 +119,9 @@ export const settings = () => load().settings;
 
 export function setSettings(patch: Partial<Settings>): Settings {
   const d = load();
-  d.settings = { ...d.settings, ...patch };
-  if (patch.playerHost != null) d.settings.playerHost = normalizeHost(patch.playerHost);
+  d.settings = known({ ...d.settings, ...patch });
   changed();
   return d.settings;
-}
-
-/** Accepts "domain.tld", "https://domain.tld/123" etc. and returns "https://domain.tld". */
-export function normalizeHost(input: string): string {
-  let value = input.trim();
-  if (!value) return DEFAULT_PLAYER_HOST;
-  if (!/^https?:\/\//.test(value)) value = "https://" + value;
-  try {
-    const u = new URL(value);
-    return `${u.protocol}//${u.host}`.toLowerCase();
-  } catch {
-    return DEFAULT_PLAYER_HOST;
-  }
 }
 
 export const introMark = (movieId: number) => load().introMarks[movieId] ?? null;
@@ -197,4 +208,59 @@ export function position(movieId: number, item: string): number | null {
 export function lastEpisode(movieId: number): [number, number] | null {
   const h = load().history.find(x => x.movie.id == movieId);
   return h?.lastSeason != null && h.lastEpisode != null ? [h.lastSeason, h.lastEpisode] : null;
+}
+
+// ---- releases ----------------------------------------------------------------------------------------
+
+const torrentsDir = () => path.join(app.getPath("userData"), "torrents");
+
+export const torrentSource = (movieId: number) => load().sources[movieId] ?? null;
+
+/** The .torrent a "torrent:<file>" source names, inside the data folder only. */
+export function torrentFilePath(source: string): string | null {
+  if (!source.startsWith("torrent:")) return null;
+  const name = path.basename(source.slice("torrent:".length));
+  return name.endsWith(".torrent") ? path.join(torrentsDir(), name) : null;
+}
+
+/** A new release for the title; its episode numbers start over. The same one keeps them. */
+export function attachSource(movieId: number, source: string) {
+  const d = load();
+  if (!validMagnet(source) && !torrentFilePath(source)) throw new Error("Проверьте magnet-ссылку и её хеш");
+  if (d.sources[movieId] == source) return;
+  const old = d.sources[movieId];
+  d.sources[movieId] = source;
+  delete d.episodes[movieId];
+  changed();
+  const oldFile = old ? torrentFilePath(old) : null;
+  if (oldFile && oldFile != torrentFilePath(source)) fs.rm(oldFile, { force: true }, () => {});
+}
+
+const MAX_TORRENT = 16 * 1024 * 1024;
+
+/** Copies a picked .torrent into the data folder (the original may be moved or deleted later). */
+export function importTorrent(movieId: number, file: string): string {
+  const stat = fs.statSync(file);
+  if (stat.size > MAX_TORRENT) throw new Error("Файл .torrent превышает 16 МиБ");
+  const bytes = fs.readFileSync(file);
+  // a .torrent is a bencoded dictionary with the info inside
+  if (bytes[0] != 0x64 || !bytes.includes(Buffer.from("4:info"))) throw new Error("Это не .torrent-файл");
+  const name = `${movieId}-${createHash("sha1").update(bytes).digest("hex").slice(0, 16)}.torrent`;
+  fs.mkdirSync(torrentsDir(), { recursive: true });
+  const target = path.join(torrentsDir(), name);
+  fs.writeFileSync(target + ".tmp", bytes);
+  fs.renameSync(target + ".tmp", target);
+  const source = `torrent:${name}`;
+  attachSource(movieId, source);
+  return source;
+}
+
+export function episodeMappings(movieId: number): EpisodeMapping[] {
+  return Object.entries(load().episodes[movieId] ?? {}).map(([i, [season, episode]]) => ({ fileIndex: Number(i), season, episode }));
+}
+
+export function mapEpisode(movieId: number, fileIndex: number, season: number, episode: number) {
+  const d = load();
+  (d.episodes[movieId] ??= {})[fileIndex] = [season, episode];
+  save();
 }
