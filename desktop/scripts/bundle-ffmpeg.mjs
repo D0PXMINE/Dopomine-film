@@ -1,7 +1,7 @@
 // Puts the ffmpeg the app ships with into resources/ffmpeg (electron-builder takes it from there):
 // it plays the sound Chromium cannot decode (AC3, E-AC3, DTS, TrueHD) and the pictures it cannot
 // show (see src/shared/media.ts). CI installs the static build of the npm package ffmpeg-static
-// (`npm install --no-save ffmpeg-static@5.3.0`, ffmpeg 6.1.1, GPL) and runs this script; without
+// (`npm install --no-save ffmpeg-static@5.3.0`: ffmpeg 6.1 on Windows, 7.0 on Linux, GPL) and runs this script; without
 // resources/ffmpeg the app uses the ffmpeg in PATH, as in development.
 //
 //   node scripts/bundle-ffmpeg.mjs [--from <ffmpeg binary>]

@@ -103,7 +103,8 @@ npm run dist:win     # release/: portable и zip; установщик NSIS со
 npm run dist:linux   # release/: AppImage и deb
 ```
 
-ffmpeg в установщике — статическая сборка из npm-пакета `ffmpeg-static` (ffmpeg 6.1.1): CI
+ffmpeg в установщике — статическая сборка из npm-пакета `ffmpeg-static` (ffmpeg 6.1 для Windows,
+7.0 для Linux): CI
 ставит её и кладёт в `resources/ffmpeg/` командой
 `npm install --no-save ffmpeg-static@5.3.0 && node scripts/bundle-ffmpeg.mjs` (скрипт проверяет,
 что в ней есть нужные кодеки; `--from <путь>` — взять другой ffmpeg). Без `resources/ffmpeg/`
