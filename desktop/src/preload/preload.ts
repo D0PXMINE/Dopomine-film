@@ -63,6 +63,8 @@ const api: DpmApi = {
   } as DpmApi["torrent"],
   player: {
     segments: call("player.segments"),
+    probe: call("player.probe"),
+    mediaBase: call("player.mediaBase"),
   } as DpmApi["player"],
   app: {
     version: call("app.version"),

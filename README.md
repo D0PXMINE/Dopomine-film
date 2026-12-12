@@ -8,7 +8,7 @@ Geist и Geist Mono, узоры из точек.
 | --- | --- |
 | Android 3.0.3 · предварительная · Android 7.0+ | [Сборки Android](https://github.com/D0PXMINE/Dopomine-film/actions/workflows/android.yml) · [Все релизы](https://github.com/D0PXMINE/Dopomine-film/releases) |
 | Android 2.4.0 · предыдущая версия | [Скачать APK](release/Dopamine-2.4.0.apk?raw=1) |
-| Для компьютера · 2.0.1 · Windows, Linux, macOS | [Windows](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-Setup-2.0.1.exe) · [Linux AppImage](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.1.AppImage) · [Все установщики](https://github.com/D0PXMINE/Dopomine-film/releases/tag/desktop) · [Подробнее](desktop/README.md#скачать) |
+| Для компьютера · 2.0.2 · Windows, Linux, macOS | [Windows](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-Setup-2.0.2.exe) · [Linux AppImage](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.2.AppImage) · [Все установщики](https://github.com/D0PXMINE/Dopomine-film/releases/tag/desktop) · [Подробнее](desktop/README.md#скачать) |
 
 **Что нового в 3.0.3.** Сериалы и аниме больше не спрашивают, какой файл смотреть. Если сериал ещё не начат, включается 1 серия 1 сезона. Если начат, просмотр продолжается с последней серии и с того же места, а после досмотренной серии включается следующая. Другую серию можно выбрать в плеере кнопкой «Серии». Номера серий распознаются и в именах вида `Season_01/01. Пилот.mkv`, `Серия 5`, `E05`, `Title 05`. Файлы без номеров нумеруются по порядку имён, а сэмплы и трейлеры пропускаются. Выбрать файл вручную можно кнопкой «Файлы» в плеере.
 
@@ -16,7 +16,7 @@ Geist и Geist Mono, узоры из точек.
 
 **Предварительная версия.** Для обновления поверх 2.4.0 требуется APK с подписью автора. Пакет с пометкой debug устанавливается отдельно.
 
-**Для компьютера 2.0.1** смотрит раздачи так же: поиск в JacRed, свой magnet или .torrent, тот же движок с ограниченным буфером, сериалы с последней серии без выбора файла, озвучки и субтитры из раздачи, пропуск заставок. Файлы, которые не играет встроенный плеер (звук AC3/DTS, AVI), открываются во внешнем — VLC, mpv и других. Подробнее — в [README версии для компьютера](desktop/README.md).
+**Для компьютера 2.0.2** смотрит раздачи так же: поиск в JacRed, свой magnet или .torrent, тот же движок с ограниченным буфером, сериалы с последней серии без выбора файла, озвучки и субтитры из раздачи, пропуск заставок. Звук AC3, DTS и TrueHD, AVI и HEVC на Linux встроенный плеер играет через ffmpeg, который входит в установщик; по кнопке «Во внешнем» раздачу можно открыть в VLC, mpv и других. Подробнее — в [README версии для компьютера](desktop/README.md).
 
 ## Как смотреть
 

@@ -1,6 +1,6 @@
 // Drives the built app with Playwright: screens render; torrents from a local seeder play in the
-// app's player (voice-overs, subtitles, episodes, the next episode, a file without sound, the
-// external player) and leave no buffer behind. Needs Go and ffmpeg for the torrent part.
+// app's player (voice-overs, subtitles, episodes, the next episode, AC3 sound and an AVI through
+// ffmpeg, the external player) and leave no buffer behind. Needs Go and ffmpeg for the torrent part.
 // Run under a display: xvfb-run -a node test/e2e.mjs [--shots dir] [--online] [--no-torrents]
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -23,7 +23,7 @@ const buffer = path.join(userData, "buffer");
 const media = path.join(userData, "media");
 const seeders = [];
 
-/** Test videos: a film with two voice-overs and subtitles, a show of two episodes, a film with AC3 sound only. */
+/** Test videos: a film with two voice-overs and subtitles, a show of two episodes, a film with two AC3 voice-overs, an AVI. */
 function makeMedia() {
   const ff = (...a) => {
     const r = spawnSync("ffmpeg", ["-loglevel", "error", "-y", ...a]);
@@ -41,7 +41,11 @@ function makeMedia() {
   for (const [n, title] of [[1, "Пилот"], [2, "Теория квартирного хаоса"]])
     ff(...src(12, 300 + n * 100), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "25", "-c:a", "aac", path.join(media, "Show", "Season_01", `0${n}. ${title}.mkv`));
   fs.mkdirSync(path.join(media, "Silent"), { recursive: true });
-  ff(...src(20, 440), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "ac3", path.join(media, "Silent", "Silent.2019.mkv"));
+  // four minutes, so that the player reads ahead only part of it and seeks back to pieces the buffer let go
+  ff("-f", "lavfi", "-i", "testsrc=size=640x360:rate=25:duration=240,noise=alls=6:allf=t", "-f", "lavfi", "-i", "sine=f=440:sample_rate=48000:duration=240",
+    "-f", "lavfi", "-i", "sine=f=880:sample_rate=48000:duration=240", "-map", "0:v", "-map", "1:a", "-map", "2:a",
+    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p", "-g", "25", "-c:a", "ac3", "-ac", "6", "-metadata:s:a:0", "language=rus", "-metadata:s:a:0", "title=Дубляж",
+    "-metadata:s:a:1", "language=eng", "-metadata:s:a:1", "title=Оригинал", path.join(media, "Silent", "Silent.2019.mkv"));
   fs.mkdirSync(path.join(media, "Old"), { recursive: true });
   ff(...src(10, 440), "-c:v", "mpeg4", "-c:a", "libmp3lame", path.join(media, "Old", "Old.2005.avi"));
 }
@@ -255,24 +259,42 @@ async function torrentChecks() {
   check("no numbers stored for the viewer", mapped.length == 0, JSON.stringify(mapped));
   await page.keyboard.press("Escape");
 
-  // 3) AC3 sound only: Chromium plays the picture, the player suggests the external one
+  // 3) AC3 sound (Chromium has no decoder for it): ffmpeg makes it AAC, the picture is copied
+  const sound = () => page.evaluate(() => document.querySelector(".player-video")?.webkitAudioDecodedByteCount ?? 0);
+  const ffmpegs = () => (process.platform == "linux" ? spawnSync("pgrep", ["-a", "ffmpeg"], { encoding: "utf8" }).stdout.split("\n").filter(l => l.includes("pipe:1")) : []);
   await page.evaluate(m => window.dpm.torrent.attach(326, m), silent);
   await page.evaluate(() => window.dpm.settings.set({ playerPath: "" }));
   await page.evaluate(() => window.__dpmTestPlay?.(326));
-  const warned = await waitFor("the no-sound notice", async () => (await page.locator(".player-toast.warn").count()) > 0 || (await phase()) == "error", 60_000);
-  const notice = await page.locator(".player-toast.warn, .player-state-status").first().textContent().catch(() => "");
-  check("file without supported sound is recognised", warned && (await phase()) == "playing", `${await phase()}: ${notice}`);
-  await shot("15_player_no_sound");
+  const ac3 = await waitFor("AC3 sound to play", async () => (await phase()) == "playing" && (await time()) > 4 && (await sound()) > 0, 60_000);
+  check("AC3 sound plays in the app's player", ac3, `phase=${await phase()} t=${(await time()).toFixed(1)} sound=${await sound()}`);
+  check("through ffmpeg, without the no-sound notice", (await page.evaluate(() => document.querySelector(".player-video").src)).startsWith("blob:") && (await page.locator(".player-toast.warn").count()) == 0);
+  await page.mouse.move(600, 400);
+  await shot("15_player_ac3");
+  await page.locator(".p-pill", { hasText: "Дубляж" }).click();
+  const ac3Voices = await page.locator(".player-panel .p-option .title").allTextContents();
+  check("AC3 voice-overs listed", ac3Voices.join(",") == "Дубляж,Оригинал", ac3Voices.join(","));
+  const before = await sound();
+  const at = await time();
+  await page.locator(".player-panel .p-option", { hasText: "Оригинал" }).click();
+  const switched = await waitFor("the other voice-over", async () => (await sound()) > before && (await time()) > at + 2 && (await page.locator(".p-pill", { hasText: "Оригинал" }).count()) == 1, 30_000);
+  const maps = ffmpegs();
+  check("AC3 voice-over switched where it was", switched && (await time()) < at + 15 && (process.platform != "linux" || (maps.length == 1 && maps[0].includes("0:a:1"))), `t=${at.toFixed(1)}→${(await time()).toFixed(1)} ${maps.join(" | ")}`);
+  // the voice-over switch kept only what follows; before that a new ffmpeg starts
+  await page.evaluate(() => (document.querySelector(".player-video").currentTime = 1));
+  const back = await waitFor("playback after the seek back", async () => { const t = await time(); return t > 2 && t < 8; }, 30_000);
+  check("a seek outside what is buffered plays from there", back && (await sound()) > before, `t=${(await time()).toFixed(1)}`);
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
+  await waitFor("ffmpeg to end", async () => ffmpegs().length == 0, 10_000);
+  check("no ffmpeg left after the player closes", ffmpegs().length == 0, ffmpegs().join(" | "));
 
-  // 4) a format Chromium cannot open at all (AVI, MPEG-4 Part 2): said so, with the external player offered
+  // 4) a format Chromium cannot open at all (AVI, MPEG-4 Part 2): ffmpeg makes it H.264 and AAC
   await page.evaluate(m => window.dpm.torrent.attach(4374, m), old);
   await page.evaluate(() => window.__dpmTestPlay?.(4374));
-  await waitFor("the error", async () => (await phase()) == "error", 60_000);
-  const message = (await page.locator(".player-state-status").first().textContent().catch(() => "")) ?? "";
-  check("unsupported format: the external player is offered", message.includes("не поддерживает формат") && (await page.locator(".player-state .btn", { hasText: "Открыть во внешнем" }).count()) == 1, message);
-  await shot("16_player_unsupported");
+  const avi = await waitFor("the AVI to play", async () => (await phase()) == "playing" && (await time()) > 2 && (await sound()) > 0, 60_000);
+  const size = await page.evaluate(() => `${document.querySelector(".player-video")?.videoWidth}x${document.querySelector(".player-video")?.videoHeight}`);
+  check("AVI plays in the app's player", avi && size == "640x360", `phase=${await phase()} t=${(await time()).toFixed(1)} ${size}`);
+  await shot("16_player_avi");
   await page.keyboard.press("Escape");
   check("no session left", await waitFor("the buffer to go", async () => sessions().length == 0, 15_000), sessions().join(", "));
 }

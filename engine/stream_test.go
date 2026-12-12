@@ -37,6 +37,8 @@ func localClient(t *testing.T, dir string, store storage.ClientImpl) *torrent.Cl
 	cfg.DisableUTP = true
 	cfg.DisableWebtorrent = true
 	cfg.KeepAliveTimeout = keepAlive
+	// as in tools/seed: the default limit stops uploads once a peer queues more than 64 requests
+	cfg.MaxAllocPeerRequestDataPerConn = 32 << 20
 	c, e := torrent.NewClient(cfg)
 	if e != nil {
 		t.Fatal(e)

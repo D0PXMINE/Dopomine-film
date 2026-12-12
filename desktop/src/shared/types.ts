@@ -1,4 +1,5 @@
 // Types shared by the main process (data, torrents) and the window (UI).
+import type { MediaInfo } from "./media";
 import type { EpisodeMapping, ReleaseSearch, TorrentState } from "./torrent";
 
 export type ContentType = "FILM" | "SERIES" | "MINI" | "SHOW";
@@ -236,6 +237,10 @@ export interface DpmApi {
   };
   player: {
     segments(request: SkipRequest): Promise<Segment[]>;
+    /** The streams of a file of the running session as ffmpeg reads them; null without ffmpeg. */
+    probe(url: string): Promise<MediaInfo | null>;
+    /** Where ffmpeg's streams are served: http://127.0.0.1:<port>/<token>/ */
+    mediaBase(): Promise<string>;
   };
   app: {
     version(): Promise<string>;

@@ -211,6 +211,9 @@ export function shutdown() {
 
 const MAX_TEXT = 8 * MiB;
 
+/** Whether [url] is a file of the running session (the engine serves nothing else worth asking for). */
+export const isSessionFile = (url: string) => !!active && active.state.files.some(f => f.url == url);
+
 /** A subtitle file of the running session, as text (UTF-8, or Windows-1251 as old Russian files are). */
 export function text(url: string): Promise<string> {
   const session = active;

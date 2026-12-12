@@ -1,7 +1,7 @@
 {
   "name": "dopomine-desktop",
   "productName": "Dopamine",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Фильмы, сериалы и аниме с рейтингами Кинопоиска и IMDb, просмотр раздач по мере загрузки",
   "author": "dopamine",
   "license": "GPL-3.0-only",

@@ -11,11 +11,11 @@
 Установщики собирает GitHub Actions (workflow **Desktop**) и выкладывает в релиз
 [`desktop`](https://github.com/D0PXMINE/Dopomine-film/releases/tag/desktop):
 
-- **Windows** — [`Dopamine-Setup-2.0.1.exe`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-Setup-2.0.1.exe) (установщик) или
-  [`Dopamine-2.0.1-portable.exe`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.1-portable.exe) (без установки, просто запустить);
-- **Linux** — [`Dopamine-2.0.1.AppImage`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.1.AppImage) или
-  [`Dopamine-2.0.1.deb`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.1.deb);
-- **macOS** — `Dopamine-2.0.1.dmg`: собирается по запросу — Actions → Desktop → Run workflow с галочкой
+- **Windows** — [`Dopamine-Setup-2.0.2.exe`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-Setup-2.0.2.exe) (установщик) или
+  [`Dopamine-2.0.2-portable.exe`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.2-portable.exe) (без установки, просто запустить);
+- **Linux** — [`Dopamine-2.0.2.AppImage`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.2.AppImage) или
+  [`Dopamine-2.0.2.deb`](https://github.com/D0PXMINE/Dopomine-film/releases/download/desktop/Dopamine-2.0.2.deb);
+- **macOS** — `Dopamine-2.0.2.dmg`: собирается по запросу — Actions → Desktop → Run workflow с галочкой
   «macOS» (GitHub выделяет машины с macOS не всегда).
 
 Сборки не подписаны сертификатом: Windows SmartScreen покажет «Неизвестный издатель» —
@@ -29,6 +29,8 @@
 **2.0.0** — как Android 3.0: видео идёт из торрент-раздач, а не со страниц плееров сайтов
 (их поиск, перехват потока и блокировка рекламы убраны вместе с hls.js и dash.js).
 **2.0.1** — как Android 3.0.3: сериалы и аниме включаются сразу, без выбора файла.
+**2.0.2** — звук AC3, E-AC3, DTS и TrueHD, AVI и HEVC на Linux играют во встроенном плеере, через
+ffmpeg из установщика (поэтому установщик стал больше).
 
 ## Что умеет
 
@@ -50,7 +52,7 @@
   `Season_01`/`Сезон 2`), файлы без номеров идут по порядку имён, сэмплы пропускаются. Другая серия —
   кнопка «Серии» в плеере; «Файлы» открывает окно, где файлу можно задать сезон и серию вручную.
   В раздаче фильма с несколькими видео это окно предлагает выбрать файл;
-- плеер: озвучки из файла (дорожки MKV/MP4 с названиями), субтитры из раздачи (SRT, VTT, ASS/SSA,
+- плеер: озвучки из файла (дорожки MKV/MP4 с названиями, в любом формате звука), субтитры из раздачи (SRT, VTT, ASS/SSA,
   в UTF-8, UTF-16 или Windows-1251), скорость, продолжение с места остановки, следующая серия,
   картинка в картинке, полный экран; при обрыве сети поток переподключается сам;
 - **внешний плеер** — «Во внешнем» в плеере или «Открывать во внешнем плеере» в настройках:
@@ -64,10 +66,12 @@
   заставку соседних серий (если они совпадают) — подробнее в
   [README Android-версии](../README.md#пропуск-заставок).
 
-**Что встроенный плеер не играет.** Он работает на Chromium, поэтому звук AC3, E-AC3, DTS и TrueHD
-не воспроизводится (видео идёт без звука, плеер об этом скажет), HEVC (H.265) на Linux не
-показывается, AVI/MPEG-4 Part 2 не открывается, а субтитры внутри MKV не видны. Для таких файлов
-есть кнопка «Открыть во внешнем»: VLC или mpv играют всё это.
+**Звук AC3, DTS и другие форматы.** Встроенный плеер работает на Chromium, а у него нет декодеров
+AC3, E-AC3, DTS и TrueHD, HEVC (H.265) на Linux и AVI/MPEG-4 Part 2. Такие файлы приложение играет
+через ffmpeg, который входит в установщик: звук становится стерео AAC, картинка идёт как есть (а
+если окно её не покажет — перекодируется в H.264, не выше 1080p). Озвучки переключаются в плеере,
+перемотка и продолжение с места работают как обычно. Субтитры внутри MKV пока не видны: их
+показывает внешний плеер (кнопка «Во внешнем» — VLC, mpv и другие).
 
 ### Клавиши в плеере
 
@@ -99,13 +103,20 @@ npm run dist:win     # release/: portable и zip; установщик NSIS со
 npm run dist:linux   # release/: AppImage и deb
 ```
 
+ffmpeg в установщике — статическая сборка из npm-пакета `ffmpeg-static` (ffmpeg 6.1.1): CI
+ставит её и кладёт в `resources/ffmpeg/` командой
+`npm install --no-save ffmpeg-static@5.3.0 && node scripts/bundle-ffmpeg.mjs` (скрипт проверяет,
+что в ней есть нужные кодеки; `--from <путь>` — взять другой ffmpeg). Без `resources/ffmpeg/`
+приложение берёт ffmpeg из PATH — так при разработке.
+
 При сборке снимок каталога копируется из `../app/src/main/assets/catalog/catalog.db` в `resources/catalog.db`,
 а движок собирается `scripts/build-engine.mjs` (`--platform`, `--arch` — для другой системы, Go
 собирает его без cgo для любой) в `resources/engine/` и попадает в установщик.
 
 Проверка торрентов в `e2e.mjs` не ходит в интернет: ffmpeg делает тестовые видео (две озвучки и
-субтитры, сериал из двух серий, файл со звуком AC3, AVI), `../engine/tools/seed` раздаёт их на
-127.0.0.1, а тест смотрит их в приложении — с внешним плеером, файлами, сериями и очисткой буфера.
+субтитры, сериал из двух серий, фильм с двумя озвучками AC3, AVI), `../engine/tools/seed` раздаёт
+их на 127.0.0.1, а тест смотрит их в приложении — с внешним плеером, файлами, сериями, звуком AC3
+и AVI через ffmpeg, сменой озвучки и перемоткой, очисткой буфера.
 Нужны Go и ffmpeg; без них — `--no-torrents`.
 
 ## Устройство
@@ -113,14 +124,18 @@ npm run dist:linux   # release/: AppImage и deb
 - `src/main/` — процесс Electron: каталог (`catalog.ts`, sql.js), библиотека, настройки, раздачи
   и серии (`store.ts`, JSON и `.torrent`-файлы в папке данных), поиск раздач в JacRed
   (`releases.ts`), торрент-движок как дочерний процесс (`torrent.ts`: протокол — одна строка JSON
-  на вход, строка состояния в секунду на выход, как в Android), внешний плеер (`external.ts`),
+  на вход, строка состояния в секунду на выход, как в Android), ffmpeg (`media.ts`: дорожки файла и
+поток фрагментированного MP4 со звуком AAC для того, что не играет Chromium), внешний плеер (`external.ts`),
   пропуск заставок (`skip.ts`, `animeIds.ts` — ID MyAnimeList через Shikimori);
 - `src/renderer/` — окно на React: стили, узоры и элементы splicer, экраны (`views/`), выбор раздачи
-  (`components/SourceDialog.tsx`), плеер на `<video>` с озвучками и субтитрами (`player/`);
+  (`components/SourceDialog.tsx`), плеер на `<video>` с озвучками и субтитрами (`player/`; поток
+  ffmpeg идёт в `<video>` через Media Source Extensions — `player/ffmpegSource.ts`);
 - `src/shared/` — типы, magnet-ссылки, номера серий, перевод субтитров в WebVTT и правила разметки
   заставок, общие для обоих процессов.
 
 Лицензия — GPL-3.0, как у splicer, из которого взяты стили и элементы интерфейса.
+ffmpeg в установщике — GPL-3.0 (сборка ffmpeg-static), его лицензия и ссылки на исходники лежат
+рядом с ним (`ffmpeg/LICENSE.txt`, `ffmpeg/README.txt` в папке ресурсов приложения).
 Шрифты Geist / Geist Mono — SIL OFL.
 
 Created by [dopamine](https://t.me/d0paminx)

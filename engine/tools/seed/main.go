@@ -49,6 +49,10 @@ func main() {
 	cfg.NoDefaultPortForwarding = true
 	cfg.DisableUTP = true
 	cfg.DisableWebtorrent = true
+	// anacrolix serves a peer's requests one at a time, each waiting for room under this limit (1 MiB
+	// by default). With more requests queued than fit, the room is held by requests only that same
+	// loop would read, and uploading stops for good. Room for the whole queue (1024 chunks of 16 KiB).
+	cfg.MaxAllocPeerRequestDataPerConn = 32 << 20
 	c, err := torrent.NewClient(cfg)
 	check(err)
 	defer c.Close()

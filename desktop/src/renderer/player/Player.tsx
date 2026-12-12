@@ -432,7 +432,7 @@ export default function Player({ movie }: { movie: Movie }) {
       // Chromium plays what it can of a file: no sound for AC3 or DTS, no picture for HEVC without a decoder
       if (!missingChecked.current && el.currentTime > 3 && !el.paused) {
         missingChecked.current = true;
-        setMissing(engine.current?.missing() ?? null);
+        setMissing(engine.current?.check() ?? null);
       }
     };
     const onEnded = () => {

@@ -58,6 +58,13 @@ jobs:
       - run: npm run build
       - run: npm test
 
+      # the window has no decoder for AC3, DTS and TrueHD sound: the app plays it through ffmpeg,
+      # a static build of which ships with it (checked for the codecs the app needs)
+      - name: ffmpeg
+        run: |
+          npm install --no-save ffmpeg-static@5.3.0
+          node scripts/bundle-ffmpeg.mjs
+
       - name: Package
         run: npx electron-builder ${{ runner.os == 'Windows' && '--win nsis portable' || runner.os == 'Linux' && '--linux AppImage deb' || '--mac dmg' }} --publish never
         env:

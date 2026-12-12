@@ -12,6 +12,8 @@ import { parseReleases, releaseQuery } from "../src/main/releases";
 import { command, findPlayer, playerName } from "../src/main/external";
 import { decode } from "../src/main/torrent";
 import type { TorrentFile } from "../src/shared/torrent";
+import { defaultAudio, ffmpegArgs, parseProbe, planFor, TS_OFFSET } from "../src/shared/media";
+import { Fmp4Splitter } from "../src/shared/fmp4";
 import { assToVtt, episodeList, episodeNumbers, infoHash, naturalCompare, nextEpisode, placeOf, progressKey, srtToVtt, startEpisode, streamFor, subtitleLabel, validMagnet } from "../src/shared/torrent";
 
 const hour = 3_600_000;
@@ -314,4 +316,104 @@ test("external player: found where it is installed, given the title", () => {
   assert.deepEqual(command({ name: "mpv", path: "/usr/bin/mpv" }, url, "Тьма", "linux"), ["/usr/bin/mpv", ["--force-media-title=Тьма", url]]);
   assert.deepEqual(command({ name: "VLC", path: "/Applications/VLC.app" }, url, "T", "darwin"), ["/Applications/VLC.app/Contents/MacOS/VLC", ["--meta-title=T", url]]);
   assert.deepEqual(command({ name: "Infuse", path: "/Applications/Infuse.app" }, url, "T", "darwin"), ["open", ["-a", "/Applications/Infuse.app", url]]);
+});
+
+const PROBE = `Input #0, matroska,webm, from 'http://127.0.0.1:5000/stream/0':
+  Metadata:
+    ENCODER         : Lavf60.16.100
+  Duration: 00:42:10.50, start: -0.005000, bitrate: 984 kb/s
+  Chapters:
+    Chapter #0:0: start 0.000000, end 90.000000
+      Metadata:
+        title           : Заставка
+  Stream #0:0: Video: h264 (High), yuv420p(tv, bt709, progressive), 1920x1080 [SAR 1:1 DAR 16:9], 23.98 fps, 23.98 tbr, 1k tbn (default)
+    Metadata:
+      DURATION        : 00:42:10.500000000
+  Stream #0:1(rus): Audio: ac3, 48000 Hz, 5.1(side), fltp, 384 kb/s (default)
+    Metadata:
+      title           : 01. Дубляж (Пифагор)
+  Stream #0:2(eng): Audio: dts (DTS), 48000 Hz, 5.1(side), fltp, 1536 kb/s
+    Metadata:
+      title           : Оригинал
+  Stream #0:3(eng): Subtitle: subrip
+  Stream #0:4: Video: mjpeg (Baseline), yuvj420p(pc, bt470bg/unknown/unknown), 600x882, 90k tbr, 90k tbn (attached pic)
+    Metadata:
+      filename        : cover.jpg
+At least one output file must be specified
+`;
+
+test("ffmpeg's stream list: container, duration, picture and every voice-over", () => {
+  const info = parseProbe(PROBE)!;
+  assert.equal(info.container, "matroska,webm");
+  assert.equal(info.duration, 42 * 60 + 10.5);
+  assert.equal(info.start, -0.005);
+  assert.deepEqual(info.video, { codec: "h264", profile: "High", pixFmt: "yuv420p", width: 1920, height: 1080 });
+  assert.deepEqual(info.audio.map(a => [a.index, a.codec, a.language, a.title, a.channels, a.default]), [
+    [0, "ac3", "rus", "01. Дубляж (Пифагор)", "5.1(side)", true],
+    [1, "dts", "eng", "Оригинал", "5.1(side)", false],
+  ]);
+  assert.equal(defaultAudio(info), 0);
+  assert.equal(parseProbe("http://x: Connection refused"), null);
+});
+
+test("ffmpeg plays only what Chromium cannot", () => {
+  const all = () => true;
+  const info = parseProbe(PROBE)!;
+  // AC3: the picture is copied, the sound made AAC
+  assert.deepEqual(planFor(info, 0, all), { mode: "ffmpeg", video: "copy", type: 'video/mp4; codecs="avc1.640033,mp4a.40.2"' });
+  const aac = { ...info, audio: info.audio.map(a => ({ ...a, codec: "aac" })) };
+  assert.deepEqual(planFor(aac, 1, all), { mode: "native" });
+  assert.equal(planFor(aac, 1, all, true).mode, "ffmpeg");
+  // a picture Chromium cannot show, or one it failed on, is made H.264
+  const hevc = { ...aac, video: { ...aac.video!, codec: "hevc", pixFmt: "yuv420p10le" } };
+  assert.deepEqual(planFor(hevc, 0, t => !t.includes("hvc1")), { mode: "ffmpeg", video: "encode", type: 'video/mp4; codecs="avc1.640033,mp4a.40.2"' });
+  assert.deepEqual(planFor(hevc, 0, all), { mode: "native" });
+  assert.deepEqual(planFor({ ...hevc, audio: info.audio }, 0, all), { mode: "ffmpeg", video: "copy", type: 'video/mp4; codecs="hvc1.2.4.L153.B0,mp4a.40.2"' });
+  assert.equal((planFor(aac, 0, all, true, true) as { video: string }).video, "encode");
+  const avi = { ...aac, container: "avi", video: { ...aac.video!, codec: "mpeg4", profile: "Advanced Simple Profile" } };
+  assert.equal((planFor(avi, 0, all) as { video: string }).video, "encode");
+  const radio = { ...info, video: null };
+  assert.deepEqual(planFor(radio, 1, all), { mode: "ffmpeg", video: "none", type: 'audio/mp4; codecs="mp4a.40.2"' });
+});
+
+test("ffmpeg's fragments keep the file's timestamps", () => {
+  const args = ffmpegArgs("http://127.0.0.1:5000/stream/0", 61.5, 1, "copy", "hevc");
+  const at = (flag: string) => args[args.indexOf(flag) + 1];
+  assert.equal(at("-ss"), "61.500");
+  assert.ok(args.indexOf("-ss") < args.indexOf("-i") && args.indexOf("-copyts") < args.indexOf("-i"));
+  assert.deepEqual(args.filter((a, i) => args[i - 1] == "-map"), ["0:v:0", "0:a:1"]);
+  assert.equal(at("-tag:v"), "hvc1");
+  assert.equal(at("-output_ts_offset"), String(TS_OFFSET));
+  assert.match(at("-movflags"), /frag_discont/);
+  assert.equal(args.at(-1), "pipe:1");
+  const encoded = ffmpegArgs("u", 0, null, "encode", "mpeg4");
+  assert.ok(!encoded.includes("-ss") && !encoded.includes("-c:a"));
+  assert.equal(encoded[encoded.indexOf("-c:v") + 1], "libx264");
+  assert.equal(encoded[encoded.indexOf("-vf") + 1], "scale=-2:'min(1080,ih)'");
+});
+
+test("fragmented MP4 is cut into whole pieces however it arrives", () => {
+  const box = (type: string, body: number, big = false) => {
+    const size = body + (big ? 16 : 8);
+    const b = new Uint8Array(size);
+    const v = new DataView(b.buffer);
+    if (big) {
+      v.setUint32(0, 1);
+      v.setBigUint64(8, BigInt(size));
+    } else v.setUint32(0, size);
+    for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
+    b.fill(type.charCodeAt(0), big ? 16 : 8);
+    return b;
+  };
+  const parts = [box("ftyp", 20), box("moov", 700), box("moof", 90), box("mdat", 3_000_000, true), box("moof", 90), box("mdat", 500)];
+  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  parts.reduce((at, p) => (all.set(p, at), at + p.length), 0);
+  for (const step of [1, 7, 4096, all.length]) {
+    const s = new Fmp4Splitter();
+    const out: Uint8Array[] = [];
+    for (let i = 0; i < all.length; i += step) out.push(...s.push(all.subarray(i, i + step)));
+    assert.deepEqual(out.map(p => p.length), [28 + 708, 98 + 3_000_016, 98 + 508], `step ${step}`);
+    assert.equal(String.fromCharCode(...out[1].subarray(102, 106)), "mdat");
+  }
+  assert.throws(() => new Fmp4Splitter().push(new Uint8Array([0, 0, 0, 2, 109, 111, 111, 118])));
 });

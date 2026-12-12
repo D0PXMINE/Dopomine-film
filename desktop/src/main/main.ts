@@ -6,6 +6,7 @@ import type { CatalogQuery, Movie, SearchKind, Settings, SkipRequest } from "../
 import { validMagnet } from "../shared/torrent";
 import * as catalog from "./catalog";
 import * as external from "./external";
+import * as media from "./media";
 import { searchReleases } from "./releases";
 import { fetchSegments } from "./skip";
 import * as store from "./store";
@@ -165,6 +166,8 @@ function registerIpc() {
     return file;
   });
   handle("player.segments", (r: SkipRequest) => fetchSegments(r));
+  handle("player.probe", (url: string) => media.probe(url));
+  handle("player.mediaBase", () => media.base());
 
   handle("app.version", () => app.getVersion());
   handle("app.openExternal", (url: string) => (/^https?:/.test(url) ? shell.openExternal(url) : undefined));
@@ -239,5 +242,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   // the engine goes with the app, and its buffer with it
-  app.on("will-quit", () => torrent.shutdown());
+  app.on("will-quit", () => {
+    media.stopAll();
+    torrent.shutdown();
+  });
 }

@@ -3,5 +3,6 @@ dist/
 release/
 resources/catalog.db
 resources/engine/
+resources/ffmpeg/
 *.log
 test/shots/
